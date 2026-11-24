@@ -120,7 +120,11 @@ only audit delivery. Evaluation history:
   no build step)
 ## Known issues
  - **Windows users,** if you're running pi without WSL2, you might have problems with the audit fork:
-   If you see errors in close_unit() calls, set `fork mode`  to `native`. This will increase file size for forks, but should fix problems with fork-creation.
+   the "No API key found" failure of the reduced-fork child was fixed in v0.0.46 (the audit
+   child inherits the parent's model) and is confirmed working on a live Windows box
+   (pi 1.5.2 + pi-strata, operator report 2026-11-24). If you still see errors in
+   close_unit() calls, set `fork mode` to `native`. This will increase file size for forks,
+   but should fix problems with fork-creation.
  - any change to the system prompt, or changing settings or models within a session will make audits slow until the next compaction.
    This is because context will change for audit children, reasoning blocks will only appear if the same model is used, and settings might impact tool definitions which are included in the system prompt. All this sabotages the whole "re-use the kv cache" machinery.
  - session files accumulate with every close_unit, and especially in native mode this can compound to hundreds of Mb after some time.
