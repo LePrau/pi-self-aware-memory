@@ -3,6 +3,11 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.51 — 2026-11-25
+
+- feature: `sam_retrieve` raw-span retrieval (WISHLIST HIGH bug — the unit's raw span was banked but only its audit was retrievable): three access modes on the SAME id — `span=index` (a /tree-style per-entry map: kind + char count + head), `entry=<k>` (the verbatim fetch of one raw entry, 6,000 chars per fetch, continued via `from=<offset>`), `anchor` (a search over the FULL raw entry text — ±200-char windows around up to 5 hits, each tagged with its entry; falls back to the banked audit text when the span has no match); orphans get the same modes over their fold-tombstone pool; backwards compatible — no new ledger fields, units closed before this release resolve identically (span boundaries = the settlement ledger entries v0.0.50 already writes)
+- surface: `/sam retrieve <id> span=index` · `/sam retrieve <id> entry=<k> [from=<n>]` · `/sam retrieve <id> "exact text"` (anchor, as before)
+
 ## v0.0.50 — 2026-11-20
 
 - feature: the fold offer now rides the close_unit tool RESULT (the standalone nudge fold trigger and the band/gap fold hints are gone — the offer appears only after a close, joined to the result line), governed by the new dial `foldAfterClose` (`SAM_FOLD_AFTER_CLOSE`; `off` | `band` | `half` | `always` | `auto`, default `half`)

@@ -163,6 +163,16 @@ import {
 } from "../../src/branchaudit.ts";
 import { buildReducedFork } from "../../src/reducedfork.ts";
 import {
+	settlementSpanOf,
+	spanAnchor,
+	renderSpanIndex,
+	renderSpanAnchor,
+	renderSpanEntry,
+	spanItemsFromPlain,
+	spanItemsFromRaw,
+	type SpanItem, // v0.0.51 (WISHLIST HIGH bug): the raw-span retrieval modes
+} from "../../src/spans.ts";
+import {
 	createRetireOfferState,
 	retireCensus,
 	retireOfferArmedOnFold,
@@ -1870,6 +1880,17 @@ function tombstoneLine(e: RawEntry): string {
 	}
 }
 
+/** v0.0.51 (WISHLIST HIGH bug): the raw-span access modes on the SAME id —
+ * the unit's raw span is addressed exactly like its audit text. */
+export interface SpanAccess {
+	/** the /tree-style per-entry map of the unit's raw span */
+	spanIndex?: boolean;
+	/** the 0-based entry number for a verbatim fetch (from span=index) */
+	entryIdx?: number;
+	/** character offset to continue a truncated entry fetch */
+	fromChars?: number;
+}
+
 function retrieveContent(
 	idRaw: string,
 	section: string | undefined,
@@ -1879,13 +1900,29 @@ function retrieveContent(
 	 * passes it — the full banked text renders in the scrollable detail
 	 * view; the sam_retrieve tool and /sam retrieve keep the bound). */
 	bound = true,
+	/** v0.0.51: raw-span access modes (index / entry / anchor-over-raw). */
+	span?: SpanAccess,
 ): { text: string; source: string } {
 	const id = idRaw.trim();
 	const sec = section?.trim().toUpperCase() ?? undefined;
 	const anchor = anchorRaw === undefined ? undefined : anchorRaw.trim() !== "" ? anchorRaw.trim() : undefined;
-	/** exact-anchor slice over a full text (undefined when no anchor was asked) */
-	const viaAnchor = (fullText: string, sourceName: string): string | undefined =>
-		anchor !== undefined ? renderAnchorWindow(anchorWindow(fullText.split("\n"), anchor), sourceName, anchor) : undefined;
+	/** v0.0.51: the unit's raw span from the live branch (settlement
+	 * boundaries — the SAME convention the audit itself uses); undefined when
+	 * the boundary cannot be resolved (degraded branch ⇒ fail-open to the
+	 * pre-v0.0.51 audit-text answer, never an error). */
+	const spanItemsFor = (rid: string, uid: number): SpanItem[] | undefined => {
+		const ss = settlementSpanOf(branch, rid, uid);
+		return ss === undefined ? undefined : spanItemsFromPlain(branch.slice(ss.start, ss.end));
+	};
+	/** exact-anchor slice over a full text — the window on a hit, undefined
+	 *  when no anchor was asked OR the anchor misses (the miss note is rendered
+	 *  explicitly at the call sites — v0.0.51: a rendering miss must fall
+	 *  through to the raw-span search, not short-circuit it) */
+	const viaAnchor = (fullText: string, sourceName: string): string | undefined => {
+		if (anchor === undefined) return undefined;
+		const w = anchorWindow(fullText.split("\n"), anchor);
+		return w.found ? renderAnchorWindow(w, sourceName, anchor) : undefined;
+	};
 	/** v0.0.49+: the 12k cap only while `bound` (the default) */
 	const b = (t: string, s: string): string => (bound ? bounded(t, s) : t);
 	const branch = currentBranch(ctx);
@@ -1901,6 +1938,28 @@ function retrieveContent(
 		}
 	}
 	if (record !== undefined) {
+		// v0.0.51 (WISHLIST HIGH bug): the RAW span access modes — the entries
+		// the close audited, not just the audit of them. index/entry need the
+		// span; the anchor over the raw span is tried FIRST (a bare anchor call
+		// reaches it too — that is the bug's decisive shape), and a raw miss
+		// falls through to the pre-v0.0.51 anchor-over-audit-text below (section
+		// is audit-only and stays exclusive to the audit text).
+		const spanItems = spanItemsFor(record.retrievalId, record.unitId);
+		const spanLabel = `unit ${record.unitId} (${record.retrievalId})`;
+		if (span !== undefined && sec === undefined && spanItems !== undefined) {
+			if (span.entryIdx !== undefined) {
+				return { text: b(renderSpanEntry(spanLabel, spanItems, span.entryIdx, span.fromChars ?? 0), "raw span entry"), source: "raw-span: main-session branch" };
+			}
+			if (span.spanIndex === true) {
+				return { text: b(renderSpanIndex(spanLabel, spanItems), "raw span index"), source: "raw-span: main-session branch" };
+			}
+		}
+		if (spanItems !== undefined && anchor !== undefined && sec === undefined) {
+			const res = spanAnchor(spanItems, anchor);
+			if (res.kind === "hits") {
+				return { text: b(renderSpanAnchor(res.hits, anchor, `the raw span of ${spanLabel}`, res.ci), "raw span anchor"), source: "raw-span: main-session branch" };
+			}
+		}
 		const fileEntries = readRawSessionFile(record.auditFile);
 		const turn = findLastAuditTurn(fileEntries);
 		if (turn !== undefined && turn.replyText.trim() !== "") {
@@ -1921,11 +1980,19 @@ function retrieveContent(
 				}
 				return "(instruction not found in the banked file)";
 			})();
-			const fullText = `SETTLEMENT LINE (main session, verbatim):\n${record.line}\n\nAUDIT INSTRUCTION (banked side branch, verbatim):\n${instr}\n\nAUDIT REPLY (with reasoning — banked side branch, verbatim):\n${turn.replyText}`;
-			const awFull = viaAnchor(`[audit retrieval ${record.retrievalId} — unit ${record.unitId} · verdict ${record.verdict}]\n` + fullText, "the banked audit file");
+			const fullText = `[audit retrieval ${record.retrievalId} — unit ${record.unitId} · verdict ${record.verdict}]\nSETTLEMENT LINE (main session, verbatim):\n${record.line}\n\nAUDIT INSTRUCTION (banked side branch, verbatim):\n${instr}\n\nAUDIT REPLY (with reasoning — banked side branch, verbatim):\n${turn.replyText}`;
+			const awFull = viaAnchor(fullText, "the banked audit file");
 			if (awFull !== undefined) return { text: b(awFull, "audit file (anchor window)"), source: `audit-file: ${record.auditFile}` };
+			if (anchor !== undefined) {
+				// the pre-v0.0.51 miss note stays the terminal miss (a raw-span
+				// miss already fell through here)
+				return {
+					text: b(renderAnchorWindow(anchorWindow(fullText.split("\n"), anchor), "the banked audit file", anchor), "audit file (anchor miss)"),
+					source: `audit-file: ${record.auditFile}`,
+				};
+			}
 			return {
-				text: b(`[audit retrieval ${record.retrievalId} — unit ${record.unitId} · verdict ${record.verdict}]\n${fullText}`, "audit file (full)"),
+				text: b(fullText, "audit file (full)"),
 				source: `audit-file: ${record.auditFile}`,
 			};
 		}
@@ -1952,9 +2019,31 @@ function retrieveContent(
 		const ids = new Set((d.entryIds ?? []).filter((x) => typeof x === "string"));
 		const zone = raw.filter((x) => ids.has(x.id));
 		const pool = zone.length > 0 ? zone : raw; // tombstone drift ⇒ the whole fold span (total, never an error)
+		// v0.0.51 (WISHLIST HIGH bug): the RAW span access modes on the orphan's
+		// banked pool (the tombstone's raw entries, verbatim this time).
+		if (span !== undefined && (span.spanIndex === true || span.entryIdx !== undefined)) {
+			const items = spanItemsFromRaw(pool);
+			const label = `orphan ${id} (fold ${foldId} — NOT audited, UNVERIFIED)`;
+			if (span.entryIdx !== undefined) {
+				return { text: b(renderSpanEntry(label, items, span.entryIdx, span.fromChars ?? 0), "orphan raw span entry"), source: `tombstone: ${file}` };
+			}
+			return { text: b(renderSpanIndex(label, items), "orphan raw span index"), source: `tombstone: ${file}` };
+		}
 		const full = `[orphan ${id} — raw span banked at fold ${foldId} (${pool.length} entries; NOT audited, treat as UNVERIFIED)]\n` + pool.map((x) => tombstoneLine(x)).join("\n");
-		const aw = viaAnchor(full, `the fold tombstone (${foldId})`);
-		if (aw !== undefined) return { text: b(aw, "orphan tombstone (anchor window)"), source: `tombstone: ${file}` };
+		if (anchor !== undefined) {
+			// pre-v0.0.51 behaviour first (the pinned [hit L…] windows over the
+			// tombstone rendering); a rendering miss falls back to a search over
+			// the FULL raw pool text (v0.0.51).
+			const aw = viaAnchor(full, `the fold tombstone (${foldId})`);
+			if (aw !== undefined) return { text: b(aw, "orphan tombstone (anchor window)"), source: `tombstone: ${file}` };
+			const res = spanAnchor(spanItemsFromRaw(pool), anchor);
+			if (res.kind === "hits") {
+				return { text: b(renderSpanAnchor(res.hits, anchor, `the raw span of orphan ${id} (fold ${foldId})`, res.ci), "orphan raw span anchor"), source: `tombstone: ${file}` };
+			}
+			// the pre-v0.0.51 pinned miss note stays the terminal miss (both
+			// the rendering and the raw pool were searched)
+			return { text: b(renderAnchorWindow(anchorWindow(full.split("\n"), anchor), `the fold tombstone (${foldId})`, anchor), "orphan tombstone (anchor miss)"), source: `tombstone: ${file}` };
+		}
 		return { text: b(full, "orphan tombstone (full)"), source: `tombstone: ${file}` };
 	}
 	const uidMatch = /^unit\s+(\d+)$/i.exec(id);
@@ -5656,8 +5745,11 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 			type: "object",
 			properties: {
 				id: { type: "string", description: SAM_RETRIEVE_TOOL.parametersDescription },
-				section: { type: "string", description: "Optional: FACTS, DECISIONS, DISPROVED, EXPLORED-DISCARDED or EVIDENCE (omit for the full audit)." },
-				anchor: { type: "string", description: "Optional: an EXACT substring (case-sensitive) of the banked content — returns ONLY a small window (±3 lines) around the first exact match, for inspecting parts of your history without loading it all." },
+				section: { type: "string", description: "Optional (audit text only): FACTS, DECISIONS, DISPROVED, EXPLORED-DISCARDED or EVIDENCE (omit for the full audit)." },
+				anchor: { type: "string", description: "Optional: an EXACT substring of the unit's RAW span (full entry text — thinking, text, tool calls, tool results) — returns ±200-char windows around up to 5 hits, each tagged with its entry; falls back to the banked audit text when the span has no match." },
+				span: { type: "string", description: "Optional: 'index' — a tree-style per-entry map of the unit's raw span (kind + char count + head), to orient before fetching." },
+				entry: { type: "number", description: "Optional: a 0-based entry number (from span=index) — fetch that raw entry's full text verbatim (up to 6,000 chars per fetch; continue a truncated one with from=<offset>)." },
+				from: { type: "number", description: "Optional: character offset to continue a truncated entry fetch (entry=<k> from=<n>)." },
 			},
 			required: ["id"],
 		} as const,
@@ -5666,7 +5758,18 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				const id = String((params as { id?: unknown }).id ?? "");
 				const section = (params as { section?: unknown }).section;
 				const anchor = (params as { anchor?: unknown }).anchor;
-				const out = retrieveContent(id, typeof section === "string" ? section : undefined, ctx, typeof anchor === "string" ? anchor : undefined);
+				const spanP = (params as { span?: unknown }).span;
+				const entryP = (params as { entry?: unknown }).entry;
+				const fromP = (params as { from?: unknown }).from;
+				// v0.0.51: the raw-span access modes (same id as the audit text)
+				const span = spanP === "index" || typeof entryP === "number" || typeof fromP === "number"
+					? {
+							spanIndex: spanP === "index",
+							entryIdx: typeof entryP === "number" && Number.isFinite(entryP) ? entryP : undefined,
+							fromChars: typeof fromP === "number" && Number.isFinite(fromP) ? fromP : undefined,
+						}
+						: undefined;
+				const out = retrieveContent(id, typeof section === "string" ? section : undefined, ctx, typeof anchor === "string" ? anchor : undefined, true, span);
 				return { content: [{ type: "text", text: out.text }], details: { source: out.source } };
 			} catch (err) {
 				return {
@@ -6271,6 +6374,9 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 					// P5: retrieval for humans/TUI (same resolver as sam_retrieve).
 					// 2026-10-02: + exact anchor — `/sam retrieve <id> "exact phrase"`
 					// returns only a small window around the first exact match.
+					// v0.0.51 (WISHLIST HIGH bug): raw-span modes —
+					//   /sam retrieve <id> span=index        (the per-entry map)
+					//   /sam retrieve <id> entry=<k> [from=<n>]  (verbatim fetch)
 					let rest2 = rest;
 					let idTok: string | undefined;
 					if (rest2.length > 0) {
@@ -6281,7 +6387,26 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 							rest2 = rest2.slice(1);
 						}
 					}
-					const out = retrieveContent(String(idTok ?? "").trim(), undefined, ctx, rest2.length > 0 ? rest2.join(" ").trim() : undefined);
+					let spanOpts: SpanAccess | undefined;
+					let anchorTok: string | undefined;
+					if (rest2.length > 0) {
+						const t0 = rest2[0];
+						if (t0 === "span" && rest2[1] === "index") {
+							spanOpts = { spanIndex: true };
+							rest2 = rest2.slice(2);
+						} else if (t0 === "entry" && /^\d+$/.test(rest2[1] ?? "")) {
+							spanOpts = { entryIdx: parseInt(rest2[1], 10) };
+							rest2 = rest2.slice(2);
+							const fm = /^from=(\d+)$/.exec(rest2[0] ?? "");
+							if (fm !== null) {
+								spanOpts.fromChars = parseInt(fm[1], 10);
+								rest2 = rest2.slice(1);
+							}
+						} else {
+							anchorTok = rest2.join(" ").trim() !== "" ? rest2.join(" ").trim() : undefined;
+						}
+					}
+					const out = retrieveContent(String(idTok ?? "").trim(), undefined, ctx, anchorTok, true, spanOpts);
 					emit(ctx, out.text);
 					return;
 				}
@@ -6293,7 +6418,7 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 					await samSettingsCommand(pi, ctx, rest);
 					return;
 				}
-				emit(ctx, `sam: unknown subcommand '${head}' — /sam · /sam goal · report · undo · fold <n> · resolve <n> · reaudit <n> (v4, closed-unsettled unit) · retrieve <id> [\"exact text\"] · settings [dial] [value]`, "error");
+				emit(ctx, `sam: unknown subcommand '${head}' — /sam · /sam goal · report · undo · fold <n> · resolve <n> · reaudit <n> (v4, closed-unsettled unit) · retrieve <id> [span=index | entry=<k> [from=<n>] | \"exact text\"] · settings [dial] [value]`, "error");
 			} catch (err) {
 				// F1 fail-open: the status surface must never take a session down.
 				emit(ctx, `sam: internal error (no state changed): ${err instanceof Error ? err.message : String(err)}`, "error");

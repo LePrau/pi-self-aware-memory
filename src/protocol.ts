@@ -648,15 +648,21 @@ export const SAM_RETRIEVE_TOOL = {
 	description:
 		"Retrieve the original content behind a SAM record, by retrieval id (the <hash> on a " +
 		"settlement line, e.g. from a compaction summary) or by unit number as 'unit 3'. " +
-		"Returns the audit (instruction + full verdict reply with reasoning) from its banked " +
-		"side-branch file, or the raw session entries for a compacted span. Read-only: " +
-		"it never modifies the session.",
+		"By default returns the audit (instruction + full verdict reply with reasoning) from its " +
+		"banked side-branch file, or the raw entries for a compacted span. The unit's RAW span — " +
+		"the exact entries the close audited — is also retrievable on the SAME id: span=index " +
+		"(a per-entry map), entry=<k> (verbatim, chunked via from=<offset>), anchor (search over " +
+		"the full raw entry text). Read-only: it never modifies the session.",
 	parametersDescription:
-		"id: the retrieval hash (12-hex) or 'unit 3'; section: optional section " +
-		"(FACTS, DECISIONS, DISPROVED, EXPLORED-DISCARDED, EVIDENCE) or AUDIT for the full reply.",
-	promptSnippet: "sam_retrieve recovers the original content behind a SAM settlement hash (audit reply, compacted span)",
+		"id: the retrieval hash (12-hex) or 'unit 3'; section: optional section (FACTS, " +
+		"DECISIONS, DISPROVED, EXPLORED-DISCARDED, EVIDENCE) or AUDIT for the full reply (audit " +
+		"text only); span: 'index' for the per-entry raw-span map; entry: a 0-based entry number " +
+		"(verbatim fetch, up to 6,000 chars — continue with from=<offset>); anchor: an exact " +
+		"substring searched over the FULL raw span text first, then the banked audit text.",
+	promptSnippet: "sam_retrieve recovers the original content behind a SAM settlement hash (audit reply, compacted span, the raw span: index / entry / anchor)",
 	promptGuidelines: [
 		"Use sam_retrieve when a settlement line, compaction summary, or ledger record references a retrieval id and you need the original content.",
+		"For the unit's RAW span (the entries it audited, verbatim): sam_retrieve <id> span=index to map it, entry=<k> to fetch one entry (chunked), anchor \"exact phrase\" to search the full text.",
 	],
 } as const;
 

@@ -1104,6 +1104,151 @@ test("v0.0.33 (compactability gate, v0.0.50 re-scoped): a SMALL branch (no 20k t
 	}
 });
 
+/* ── ARM-7 (v0.0.51, WISHLIST HIGH bug "sam_retrieve cannot retrieve raw span"):
+   the unit's RAW span — the exact entries the close audited — is retrievable on the
+   SAME id as the audit text: span=index (the /tree-style per-entry map),
+   entry=<k> (verbatim, chunked via from=<n>), anchor (search over the FULL raw entry
+   text — the decisive bug shape: a keyword PAST the old 400-char cap was unreachable
+   to every anchor before v0.0.51, while the data sat untouched in the bank). ── */
+
+test("ARM-7 (v0.0.51 WISHLIST HIGH bug): sam_retrieve raw-span modes — index / entry / anchor over the FULL raw text", async () => {
+	seq = 0;
+	const fork = writeFork(1, "VERIFIED\nFACTS: the gate passed\nEVIDENCE: AUDIT-MARKER-Q1", "arm7-fork.jsonl");
+	// the decisive bug shape: a 7,000-char toolResult whose keyword sits at offset 450
+	// — PAST the old 400-char tombstone/rendering cap the anchors could never see.
+	const filler = "x".repeat(449) + " && width != 512)" + "y".repeat(7000 - 466);
+	const pi = makeFakePi([
+		msg("user", "run the gate"),
+		msg("assistant", [
+			{ type: "thinking", thinking: "thinking about the gate" },
+			{ type: "text", text: "running now" },
+			{ type: "toolCall", name: "bash", arguments: { command: "node --test test/*.ts" } },
+		]),
+		msg("toolResult", filler, { toolCallId: "tc1", toolName: "bash", isError: false }),
+	]);
+	// the settlement boundary — exactly the shape v0.0.50 already writes (no new fields).
+	const RID = "abcd1234ef56";
+	pi.branch.push({ id: nextId(), type: "custom", customType: "sam", data: {
+		kind: "settlement", unitId: 1, retrievalId: RID, verdict: "VERIFIED",
+		line: "## u1 — VERIFIED · abcd1234ef56\n**STUB** did the thing", auditFile: fork, ts: Date.now(),
+	} });
+	const ctx = makeFakeCtx(pi, MAIN_FILE);
+	await load(pi, ctx);
+	const tool = pi.tools.get("sam_retrieve");
+	assert.ok(tool, "the sam_retrieve tool is registered");
+	const sig = new AbortController().signal;
+	const text = (p: Record<string, unknown>): Promise<string> => tool!.execute("t-arm7", p, sig, undefined, ctx).then((r) => (r.content[0] as { text: string }).text);
+
+	// 0) the default view is UNCHANGED (audit text — the bug is exposure, not data)
+	const def = await text({ id: RID });
+	assert.match(def, /^\[audit retrieval abcd1234ef56 — unit 1 · verdict VERIFIED\]\nSETTLEMENT LINE \(main session, verbatim\):\n## u1 — VERIFIED/, "the default view is the pre-v0.0.51 audit text");
+	assert.ok(def.includes("AUDIT-MARKER-Q1"), "the audit reply is served (unchanged)");
+	assert.doesNotMatch(def, /width != 512/, "the old view never served the raw span content (the bug)");
+
+	// 1) span=index — the /tree-style per-entry map
+	const idx = await text({ id: RID, span: "index" });
+	assert.match(idx, /^\[span index — unit 1 \(abcd1234ef56\) · 3 entries · 7,118 raw chars\]/, "the span map names the unit and counts entries + raw chars");
+	assert.match(idx, /^#0  user input — 12 chars :: run the gate$/m, "the user entry is mapped first (head preview)");
+	assert.match(idx, /#1  assistant toolCall bash — 88 chars :: \[thinking\] thinking about the gate/, "the assistant entry is mapped (thinking head + toolCall kind)");
+	assert.match(idx, /^#2  toolResult bash — 7,018 chars :: \[toolResult bash\] xxx/m, "the toolResult is mapped with its FULL char count (tag included)");
+
+	// 2) entry=2 — the verbatim fetch (chunked at 6,000 chars)
+	const e2 = await text({ id: RID, entry: 2 });
+	assert.match(e2, /^\[entry #2 — unit 1 \(abcd1234ef56\) · toolResult bash · 7,018 chars\]/, "the entry fetch is tagged");
+	assert.ok(e2.includes("[toolResult bash]"), "the verbatim rendering keeps the toolResult provenance tag");
+	assert.ok(e2.includes(" && width != 512)"), "the content PAST the old 400-char cap is served (the bug)");
+	assert.match(e2, /…\[truncated: 0…6,000 of 7,018 chars shown — continue with entry=2 from=6000\]$/, "the truncated fetch carries the continuation pointer");
+	const e2c = await text({ id: RID, entry: 2, from: 6000 });
+	assert.match(e2c, /^\[entry #2 — unit 1 \(abcd1234ef56\) · toolResult bash · 7,018 chars — chars 6,000…7,018\]/, "the continuation fetch names its char range");
+	assert.doesNotMatch(e2c, /width != 512/, "the continuation chunk is beyond the keyword (offset 450 < 6,000)");
+	assert.doesNotMatch(e2c, /truncated/, "no further continuation (last chunk)");
+
+	// 3) anchor over the FULL raw span (the decisive fix — pre-v0.0.51 this was
+	//    "ANCHOR NOT FOUND": the keyword sat past the 400-char cap). The needle
+	//    is trimmed (house convention), so the hit sits at 468 = 18 (tag) + 449 (x) + 1 (space).
+	const an = await text({ id: RID, anchor: " && width != 512)" });
+	assert.match(an, /^\[span anchor — '&& width != 512\)' · 1 hit\(s\) in the raw span of unit 1 \(abcd1234ef56\) \(exact, case-sensitive\)\]/, "the anchor finds the past-400-char content (the needle is trimmed");
+	assert.match(an, /^#2 toolResult bash \(7,018 chars\) hit@468:/m, "the hit is tagged with its entry + offset (the 18-char tag shifts it");
+	assert.ok(an.includes("⦃&& width != 512)⦄"), "the hit is marked inside its window");
+
+	// 4) an anchor that hits ONLY the audit text falls back to the pre-v0.0.51 window
+	const anA = await text({ id: RID, anchor: "AUDIT-MARKER-Q1" });
+	assert.ok(anA.includes("[hit L"), "the audit-text fallback keeps the pinned window shape");
+
+	// 5) a miss over BOTH the raw span and the audit text keeps the pinned miss note
+	const anM = await text({ id: RID, anchor: "ghost-phrase-xyz" });
+	assert.match(anM, /^ANCHOR NOT FOUND \(exact, case-sensitive\)/, "the miss note keeps the pinned shape");
+
+	// 6) out-of-range entry — total (an actionable message, never an error)
+	const oor = await text({ id: RID, entry: 99 });
+	assert.match(oor, /^entry #99 not in this span \(unit 1 \(abcd1234ef56\)\) — the span has 3 entries \(#0…#2\)/, "out-of-range entries are total");
+
+	// 7) the case-insensitive fallback is labelled (the exact pass finds none)
+	const anCi = await text({ id: RID, anchor: "&& WIDTH != 512)" });
+	assert.match(anCi, /^\[span anchor — '&& WIDTH != 512\)' · 1 hit\(s\) in the raw span of unit 1 \(abcd1234ef56\) \(case-insensitive match; exact case-sensitive pass found none\)\]/, "the CI hit is labelled (the exact pass found nothing)");
+	assert.match(anCi, /#2 toolResult bash \(7,018 chars\) hit@468:/, "the hit sits at the exact-text offset (467 + the leading space)");
+});
+
+/* ── ARM-7b (v0.0.51): the orphan's RAW span — the same modes on the fold
+   tombstone pool (the pre-v0.0.51 orphan view was the 400-char rendering). ── */
+
+test("ARM-7b (v0.0.51 WISHLIST HIGH bug): the orphan's raw-span modes (tombstone pool, verbatim this time)", async () => {
+	seq = 0;
+	// the orphan's banked raw span: one assistant turn + one toolResult with a
+	// keyword past 400 chars, plus the orphan record on the branch.
+	const pool: Array<Record<string, unknown>> = [
+		{ id: "o1", type: "message", message: { role: "assistant", content: [{ type: "text", text: "working on the fold" }] } },
+		{ id: "o2", type: "message", message: { role: "toolResult", toolName: "bash", isError: false, content: "z".repeat(999) + " ORPHAN-KEYWORD-401 " + "q".repeat(500) } },
+	];
+	const foldId = "arm7b-fold";
+	const RID = "feedfacebeef";
+	const pi = makeFakePi(pool.map((e) => e as unknown as PiEntry));
+	pi.branch.push({ id: nextId(), type: "custom", customType: "sam", data: {
+		kind: "orphan", retrievalId: RID, foldId, entryIds: ["o1", "o2"],
+		calls: [], files: [], lastText: "working on the fold", ts: Date.now(),
+	} });
+	const tdir = path.join(WORKDIR, "sam-tombstones");
+	fs.mkdirSync(tdir, { recursive: true });
+	const tfile = path.join(tdir, `tombstone-${foldId}.jsonl`);
+	fs.writeFileSync(tfile, pool.map((l) => JSON.stringify(l)).join("\n") + "\n");
+	const ctx = makeFakeCtx(pi, MAIN_FILE);
+	await load(pi, ctx);
+	const tool = pi.tools.get("sam_retrieve");
+	assert.ok(tool, "the sam_retrieve tool is registered");
+	const sig = new AbortController().signal;
+	const text = (p: Record<string, unknown>): Promise<string> => tool!.execute("t-arm7b", p, sig, undefined, ctx).then((r) => (r.content[0] as { text: string }).text);
+
+	// 0) the default orphan view is UNCHANGED (the labelled tombstone rendering)
+	const def = await text({ id: RID });
+	assert.ok(def.includes("NOT audited"), "the tombstone view stays labelled UNVERIFIED");
+	assert.doesNotMatch(def, /ORPHAN-KEYWORD-401/, "the old rendering caps the toolResult (the bug)");
+
+	// 1) span=index over the raw pool
+	const idx = await text({ id: RID, span: "index" });
+	assert.match(idx, /^\[span index — orphan feedfacebeef \(fold arm7b-fold — NOT audited, UNVERIFIED\) · 2 entries · 1,556 raw chars\]/, "the orphan span map names the orphan");
+	assert.match(idx, /^#0  assistant text — 19 chars :: working on the fold$/m, "the assistant entry is mapped");
+	assert.match(idx, /^#1  toolResult bash — 1,537 chars :: \[toolResult bash\] zzz/m, "the toolResult is mapped with its FULL char count (tag included)");
+
+	// 2) entry=1 — the verbatim pool fetch (below the 6k chunk ⇒ no continuation)
+	const e1 = await text({ id: RID, entry: 1 });
+	assert.match(e1, /^\[entry #1 — orphan feedfacebeef \(fold arm7b-fold — NOT audited, UNVERIFIED\) · toolResult bash · 1,537 chars\]/, "the orphan entry fetch is tagged");
+	assert.ok(e1.includes("ORPHAN-KEYWORD-401"), "the content past the old 400-char cap is served (the bug)");
+	assert.doesNotMatch(e1, /truncated/, "1,537 < 6,000 ⇒ no continuation pointer");
+
+	// 3) anchor over the FULL raw pool (the pre-v0.0.51 rendering anchor missed it)
+	const an = await text({ id: RID, anchor: "ORPHAN-KEYWORD-401" });
+	assert.match(an, /^\[span anchor — 'ORPHAN-KEYWORD-401' · 1 hit\(s\) in the raw span of orphan feedfacebeef \(fold arm7b-fold\) \(exact, case-sensitive\)\]/, "the raw-pool anchor finds the past-400-char content");
+	assert.match(an, /^#1 toolResult bash \(1,537 chars\) hit@1018:/m, "the hit is tagged with its entry + offset (the 18-char tag shifts it");
+
+	// 4) a miss over both the rendering and the raw pool keeps the pinned shape
+	const anM = await text({ id: RID, anchor: "orphan-ghost-xyz" });
+	assert.match(anM, /^ANCHOR NOT FOUND/, "the miss note keeps the pinned shape (actionable, never an error)");
+
+	// 5) out-of-range entry — total
+	const oor = await text({ id: RID, entry: 7 });
+	assert.match(oor, /^entry #7 not in this span \(orphan feedfacebeef \(fold arm7b-fold — NOT audited, UNVERIFIED\)\) — the span has 2 entries \(#0…#1\)/, "out-of-range entries are total");
+});
+
 test.after(() => {
 	try { fs.rmSync(WORKDIR, { recursive: true, force: true }); } catch { /* best effort */ }
 });
