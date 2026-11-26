@@ -81,6 +81,29 @@ export interface SamAuditPayload {
 	prechecks?: string;
 }
 
+/**
+ * 2026-11-25 (Paul — WISHLIST "improve clarity for role of model in an audit
+ * session"): the AUDITOR ROLE preamble, shared by every audit instruction
+ * (full, branch, medium, light). Measured failure mode (dev repo
+ * 2026-10-19-narrative-first-audit-failures.md): the child on the fork
+ * sometimes loses its auditor identity — the thinking shows "I'm the main
+ * session, not an audit fork" (unit 33), or the child takes over the
+ * working session's job (writes a report to the user, waits for the user —
+ * unit 101), opening its reply with narrative instead of the verdict line
+ * (unparseable → the D9 audit-failed hatch). The preamble states the role
+ * up front: who you are, what the history above is, and the single task.
+ * Inserted after the `[sam-audit] Unit N was just closed.` opener (the
+ * rebuild finder keys off that prefix + unit id — it stays first).
+ * Wording = pins (house rule).
+ */
+export const AUDIT_ROLE_PREAMBLE =
+	`You are the AUDIT CHILD — a separate side-branch session forked from the working ` +
+	`session, created for this one audit and used for nothing else. You are NOT the working ` +
+	`session: the conversation above is your evidence about the unit, not your task. ` +
+	`Do no other work — no reports to the user, no replies to earlier messages, no ` +
+	`continuation of the session's task. Your single job: audit the unit as instructed below, ` +
+	`and reply with the verdict in the exact format given, then stop.`;
+
 export function auditInstruction(unitId: number, payload?: SamAuditPayload): string {
 	const stub = payload?.stub?.trim();
 	const prechecks = payload?.prechecks;
@@ -95,6 +118,7 @@ export function auditInstruction(unitId: number, payload?: SamAuditPayload): str
 		: null;
 	return (
 		`${AUDIT_INSTRUCTION_PREFIX} Unit ${unitId} was just closed. ` +
+		`${AUDIT_ROLE_PREAMBLE} ` +
 		`Audit the stub below against what actually happened in the unit. ` +
 		(stub ? `\nSTUB (verbatim):\n${stub}\n` : "") +
 		(facts ? `RECORDED AT CLOSE (system-extracted from the span): ${facts}. ` : "") +
@@ -307,6 +331,7 @@ export function mediumAuditInstruction(unitId: number, payload?: SamAuditPayload
 		: null;
 	const intro =
 		`${AUDIT_INSTRUCTION_PREFIX} Unit ${unitId} was just closed. ` +
+		`${AUDIT_ROLE_PREAMBLE} ` +
 		`MEDIUM AUDIT (the routine close): cross-check the stub below against what actually ` +
 		`happened in the unit — cheaply. ` +
 		(stub ? `\nSTUB (verbatim):\n${stub}\n` : "") +
@@ -373,7 +398,9 @@ export function lightAuditInstruction(unitId: number, payload?: SamAuditPayload)
 			].join(" \u00b7 ")
 		: null;
 	return (
-		`${AUDIT_INSTRUCTION_PREFIX} Unit ${unitId} was just closed. LIGHT AUDIT: the session is near the ` +
+		`${AUDIT_INSTRUCTION_PREFIX} Unit ${unitId} was just closed. ` +
+		`${AUDIT_ROLE_PREAMBLE} ` +
+		`LIGHT AUDIT: the session is near the ` +
 		`compaction line, so this is ONE turn and you make NO tool calls \u2014 no file reads, nothing executed; ` +
 		`work only from what this session already shows. ` +
 		`Check DELIVERY, not correctness: (1) that the files and outputs named in the stub and the recorded ` +

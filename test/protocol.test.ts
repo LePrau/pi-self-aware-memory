@@ -7,12 +7,16 @@ import assert from "node:assert/strict";
 
 import {
 	AUDIT_INSTRUCTION_PREFIX,
+	AUDIT_ROLE_PREAMBLE,
 	P2_MODES,
 	SAM_MARKER_PREFIX,
 	UNDO_ACK_PREFIX,
 	auditInstruction,
+	branchAuditInstruction,
 	foldStubText,
 	isSamInjected,
+	lightAuditInstruction,
+	mediumAuditInstruction,
 	undoAck,
 } from "../src/protocol.ts";
 
@@ -42,6 +46,26 @@ test("audit instruction: prefix, unit id, ground-truth mandate, S7 marked-claims
 	assert.match(text, /low-latency timeout/, "a command that must run stays short-lived");
 	assert.match(text, /never re-run a test suite, a build/, "costly work is not re-run");
 	assert.match(text, /stays as claimed, marked unverified/, "the per-fact unverified escape exists");
+});
+
+test("2026-11-25 (WISHLIST: role clarity): every audit instruction carries the AUDITOR ROLE preamble — fork identity, history-as-evidence, the single task, stop after the verdict (the unit-33 / unit-101 narrative-reply failure modes)", () => {
+	const cases: Array<[string, string]> = [
+		["full", auditInstruction(3)],
+		["branch", branchAuditInstruction(3, { stub: "s" })],
+		["medium", mediumAuditInstruction(3, { stub: "s" })],
+		["light", lightAuditInstruction(3, { stub: "s" })],
+	];
+	for (const [name, text] of cases) {
+		assert.ok(text.startsWith(`${AUDIT_INSTRUCTION_PREFIX} Unit 3 was just closed.`), `${name}: the prefix + unit id stays first (the rebuild finder contract)`);
+		assert.ok(text.includes(AUDIT_ROLE_PREAMBLE), `${name}: the preamble is present`);
+		assert.match(text, /You are the AUDIT CHILD/, `${name}: the role is stated`);
+		assert.match(text, /side-branch session forked from the working session/, `${name}: the fork nature is stated`);
+		assert.match(text, /NOT the working session/, `${name}: the negative identity is stated (unit 33: the child doubted it was a fork)`);
+		assert.match(text, /evidence about the unit, not your task/, `${name}: the history above is reframed as evidence`);
+		assert.match(text, /Do no other work/, `${name}: other work is forbidden`);
+		assert.match(text, /no reports to the user/, `${name}: no report-writing (unit 101: the child wrote a report to the user instead of a verdict)`);
+		assert.match(text, /then stop\./, `${name}: the audit ends with the verdict`);
+	}
 });
 
 test("P4 R2: the audit instruction is SELF-CONTAINED — stub verbatim + recorded facts + session-file pointer", () => {
