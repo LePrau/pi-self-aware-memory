@@ -71,6 +71,13 @@ export interface PrecheckResult {
 	commands: number;
 	/** Runner-level / unclassifiable failures — feeds the circuit breaker. */
 	hardErrors: number;
+	/** 2026-11-27 (pre-checks-only close): the claims the checks REFUTED —
+	 *  commits not found in the named repos + files that could not cheaply be
+	 *  found (the existence checks that came back negative). The NO_CHEAP
+	 *  variants (line/range windows, versions, dates, …) are NOT negatives —
+	 *  they were never checked. Feeds the pre-checked close's failure test
+	 *  (negatives > 0 ⇒ the close settles UNVERIFIED). */
+	negatives: number;
 }
 
 export interface PrecheckClock {
@@ -332,10 +339,14 @@ export async function runPrechecks(
 	};
 
 	const fileEntries: string[] = [];
+	let fileMisses = 0; // 2026-11-27: the refuted existence claims (negatives)
 	for (const f of fileFacts) {
 		const hits = await checkFile(f.value);
 		if (hits.length > 0) fileEntries.push(`- file ${f.value} exists at ${hits.join(" and ")}`);
-		else fileEntries.push(`- file ${f.value} could not cheaply be found — checked: workspace root, known git repos`);
+		else {
+			fileMisses++;
+			fileEntries.push(`- file ${f.value} could not cheaply be found — checked: workspace root, known git repos`);
+		}
 	}
 	for (const f of fileLineFacts) {
 		const m = f.value.match(/^(.*):(\d+)$/);
@@ -436,5 +447,6 @@ export async function runPrechecks(
 		},
 		commands: tally.commands,
 		hardErrors: tally.hardErrors,
+		negatives: commits.filter((c) => c.repo === null).length + fileMisses, // 2026-11-27
 	};
 }

@@ -471,6 +471,15 @@ export function settlementLine(retrievalId: string, verdictClass: string, sectio
 		const tail = parts.length > 0 ? `: ${parts.join(", ")}` : "";
 		return `${retrievalId} UNVERIFIED-AUDIT-FAILED${tail} — claims UNVERIFIED: verify before acting`;
 	}
+	if (verdictClass === "PRE-CHECKED") {
+		// 2026-11-27 (pre-checks-only close, auditDepth=none): the deterministic
+		// settlement line — the stub rides (content survival, parity with the
+		// weak lines); no model audit ran, so no audit sections exist (the
+		// pre-check block renders in the settlement BLOCK, not the line).
+		const stub = sections["STUB"] ?? "";
+		const head = stub !== "" ? `PRE-CHECKED: ${stub}` : "PRE-CHECKED";
+		return `${retrievalId} ${head} — pre-checks only (no model audit); unmarked claims: verify before acting`;
+	}
 	const parts: string[] = [];
 	if (verdictClass === "CORRECTIONS" && sections["CORRECTIONS"]) parts.push(sections["CORRECTIONS"]);
 	if (sections["FACTS"]) parts.push(sections["FACTS"]);

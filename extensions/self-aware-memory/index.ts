@@ -160,6 +160,8 @@ import {
 	orphanKeepCount,
 	findLastStubTurn, // v0.0.25 (2026-10-25, summary child): the stub child's reply turn (the update_unit toolCall args, file-based)
 	pendingSummarySettlementRecord, // v0.0.25: the fork-mode placeholder settlement ("summary child, audit pending")
+	precheckedSettlementRecord, // 2026-11-27 (pre-checks-only close): the deterministic PRE-CHECKED settlement (no model audit)
+	precheckedRetrievalIdOf, // 2026-11-27: the deterministic retrieval id (stable across re-closes of the same unit)
 } from "../../src/branchaudit.ts";
 import { buildReducedFork } from "../../src/reducedfork.ts";
 import {
@@ -235,6 +237,10 @@ import {
 	stubStageRefusalText, // v0.0.25: the stub-stage refusal line (F4)
 	type StubStageReason, // v0.0.25: the stub-stage failure reasons
 	closeAuditResultWithFold, // v0.0.50 (Paul 2026-11-20): the close result with the fold offer line
+	auditUpgradeAllowed, // 2026-11-27 (allow-upgrade): SAM_AUDIT_ALLOW_UPGRADE on/off (default on)
+	auditCeilingOf, // 2026-11-27: the depth ceiling of the effective audit-depth setting
+	DEPTH_RANK, // 2026-11-27: the ordered depth rung (none < light < medium < full)
+	auditUpgradeRefusalText, // 2026-11-27: the over-ceiling refusal line (refuse, don't clamp)
 } from "../../src/closeaudit.ts";
 import { modelTurnOpen } from "../../src/turn-gate.ts"; // 2026-11-06: the settled-model gate
 import {
@@ -573,7 +579,7 @@ function auditDepthStatusLine(branch: readonly PlainEntry[], env: Record<string,
 type CloseAuditDecision = {
 	ctxTokens: number | null;
 	zone: Zone;
-	depth: "full" | "medium" | "light";
+	depth: "full" | "medium" | "light" | "none"; // 2026-11-27: "none" — the pre-checks-only close (no model audit)
 	depthSource: "retire-carry" | "command" | "tool-override" | "env" | "zone";
 };
 
@@ -612,7 +618,7 @@ function foldFactsForClose(f: {
 		mode: foldAfterCloseMode(process.env),
 		foldDial: foldEnabled(process.env),
 		nudgeDial: nudgeEnabled(process.env),
-		contractMet: f.line.form === "verified" || f.line.form === "plausible" || f.line.form === "corrections" || f.line.form === "notYetVerified",
+		contractMet: f.line.form === "verified" || f.line.form === "plausible" || f.line.form === "corrections" || f.line.form === "notYetVerified" || f.line.form === "preChecked", // 2026-11-27: the pre-checked close fulfills the contract (like NYV — the settlement is committed, the claims stand "verify before acting")
 		unitId: f.unitId,
 		ctxTokens: f.decision?.ctxTokens ?? null,
 		contextWindow: f.ctx.getContextUsage()?.contextWindow ?? null,
@@ -4108,6 +4114,192 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 		return true;
 	}
 
+	/**
+	 * 2026-11-27 (pre-checks-only close, auditDepth=none): the refuse-don't-clamp
+	 * guard for the SAM_AUDIT_ALLOW_UPGRADE off state — an audit request
+	 * (an explicit per-close depth, a re-close, a /sam reaudit) ABOVE the
+	 * effective setting's ceiling (none→none, auto→calm, X→X — the in-session
+	 * /sam depth override included) is refused with the self-explaining line
+	 * (nothing is recorded; the retry is the same close without the depth
+	 * argument). A depth AT or BELOW the ceiling always passes — the guard
+	 * only blocks UPGRADES (the dial's name is the contract).
+	 */
+	function auditUpgradeRefusal(d: CloseAuditDecision): string | undefined {
+		if (auditUpgradeAllowed(process.env)) return undefined;
+		const ceiling = auditCeilingOf(process.env);
+		if (d.depth === "none") return undefined; // the lowest rung can never be above the ceiling
+		if (DEPTH_RANK[d.depth] > DEPTH_RANK[ceiling]) return auditUpgradeRefusalText(ceiling, d.depth);
+		return undefined;
+	}
+
+	/** The settlement's verdict CLASS for operator/model-facing text (the
+	 *  strength labels are internal; the classes are what the settlement
+	 *  lines say). 2026-11-27: PRE-CHECKED stands alone (rung 0). */
+	function settlementClassText(strength: SettlementStrength | undefined): string {
+		if (strength === undefined) return "UNVERIFIED (audit-failed)";
+		if (strength === "PRE-CHECKED") return "PRE-CHECKED";
+		if (strength === "MEDIUM") return "PLAUSIBLE";
+		if (strength === "STRONG") return "VERIFIED / CORRECTIONS";
+		return "NOT-YET-VERIFIED / audit-failed";
+	}
+
+	/** 2026-11-27: the close RESULT for the pre-checked SKIP case — an existing
+	 *  settlement at or above rung 0 stood (no downgrades, no same-rung);
+	 *  nothing was committed. The "no higher settle is possible" information
+	 *  rides this RETURN (Paul's settled design: tool result, never the
+	 *  prompt). */
+	function precheckedSkipText(unitId: number, existingStrength: SettlementStrength | undefined): string {
+		const tail = auditUpgradeAllowed(process.env)
+			? `To upgrade, run /sam reaudit ${unitId} with a model audit at the configured depth.`
+			: `No higher settle is possible while SAM_AUDIT_ALLOW_UPGRADE is off — lift the setting to re-audit unit ${unitId}.`;
+		return `Unit ${unitId} is already settled (${settlementClassText(existingStrength)}) — the pre-checked settlement (rung 0, auditDepth=none) does not supersede it; nothing was committed. ${tail}`;
+	}
+
+	/**
+	 * 2026-11-27 (pre-checks-only close, auditDepth=none): the DETERMINISTIC
+	 * settlement — NO model audit child. The pre-checks are FORCED (the
+	 * SAM_PRECHECKS dial is bypassed for this depth — Paul: the none close
+	 * "always does the cheap precheck"; the circuit breaker and the
+	 * ctx.executeTool feature-detect still degrade — a missing run settles
+	 * without the block, the close never blocks on pre-checks). The run
+	 * decides the class: negatives > 0 or hardErrors > 0 ⇒ UNVERIFIED
+	 * (audit-failed-style settlement, reason "precheck-failed" — refuted
+	 * claims never pass silently); otherwise PRE-CHECKED (rung 0 — superseded
+	 * by ANY model settlement; the claims stand "verify before acting", same
+	 * as NOT-YET-VERIFIED). The commit guard mirrors commitCloseAuditItem /
+	 * commitWeakAudit (an existing settlement at or above the new rung stands
+	 * — no downgrades, no same-rung re-settle; a fork placeholder is
+	 * superseded by any settlement), and the in-memory update mirrors the
+	 * same helpers (resolved + close-audit basis). Never throws — the close
+	 * record is already durable, a failed settle is a loud operator line
+	 * (the close stays effective, F1).
+	 */
+	async function settlePrecheckedClose(
+		pi: ExtensionAPI,
+		ctx: ExtensionContext,
+		unitId: number,
+		stub: string,
+		span: CloseAuditUnit["span"],
+		decision: CloseAuditDecision,
+		signal: AbortSignal | undefined,
+	): Promise<{ ok: boolean; line: CloseAuditLine; skipped: boolean }> {
+		const noHigherSettle = !auditUpgradeAllowed(process.env);
+		const lines = stubLineCount(stub);
+		const chars = stubCharCount(stub);
+		const hint = depthOverrideHint(decision) || undefined;
+		// Forced run (dial bypassed; breaker + executeTool degrade to undefined).
+		const pre = await runPrechecksAtClose(pi, ctx, signal, stub);
+		const failed = pre !== undefined && (pre.negatives > 0 || pre.hardErrors > 0);
+		const newClass: "PRE-CHECKED" | "UNVERIFIED-AUDIT-FAILED" = failed ? "UNVERIFIED-AUDIT-FAILED" : "PRE-CHECKED";
+		const passed = pre !== undefined ? pre.positives.reposUsed.length + pre.positives.commitsFound.length + pre.positives.filesFound.length : 0;
+		const failedCount = pre !== undefined ? pre.negatives + pre.hardErrors : 0;
+		const preCheckedLine: CloseAuditLine = { unitId, form: "preChecked", retrievalId: precheckedRetrievalIdOf(unitId, stub), checksPassed: passed, checksFailed: failedCount, noHigherSettle, stubLines: lines, stubChars: chars, overrideHint: hint };
+		const branch = currentBranch(ctx);
+		const latest = latestSettlementFor(branch, unitId);
+		const placeholder = latest?.auditPending === true;
+		const settledNow = settledUnitIds(branch).has(unitId) && !placeholder;
+		const existing = settledNow ? lastSettlementStrengthFor(branch, unitId) : undefined;
+		// Skip guard: an existing settlement at or above the new rung stands
+		// (canSupersede — no downgrades, no same-rung; the house rule from
+		// commitCloseAuditItem). A fork placeholder ("audit pending") is
+		// superseded by ANY settlement, as everywhere.
+		if (settledNow && existing !== undefined && !canSupersede(existing, newClass)) {
+			return { ok: false, line: preCheckedLine, skipped: true };
+		}
+		try {
+			if (placeholder && latest.retrievalId !== undefined) {
+				// The fork placeholder's id rides as supersedes (the same
+				// commitWeakAudit pattern — the placeholder is not a final
+				// settlement).
+				const placeholderId = latest.retrievalId;
+				if (failed) {
+					const failedWhy = pre !== undefined ? `the pre-checks failed (refuted claims: ${pre.negatives}, hard errors: ${pre.hardErrors}) — no model audit (auditDepth=none)` : "the pre-checks failed — no model audit (auditDepth=none)";
+					const record = weakSettlementRecord(unitId, stub, [], `audit-failed: precheck-failed — ${failedWhy}`, undefined, pre !== undefined ? pre.block : closePrechecksSection(unitId));
+					record.supersedes = placeholderId;
+					commitPrecheckedTerminal(pi, unitId, span, newClass, true);
+					pi.appendEntry(SAM_LEDGER_CUSTOM_TYPE, record);
+					updatePrecheckedUnitInMemory(unitId, newClass);
+					emit(ctx, `sam: unit ${unitId} settled as UNVERIFIED (audit-failed: precheck-failed) — the pre-checks refuted the stub; no model audit (auditDepth=none)`);
+					return { ok: false, line: { unitId, form: "unverifiedAuditFailed", reason: "precheck-failed", why: failedWhy, stubLines: lines, stubChars: chars, overrideHint: hint }, skipped: false };
+				}
+				const record = precheckedSettlementRecord(unitId, stub, pre !== undefined ? pre.block : undefined, Date.now());
+				record.supersedes = placeholderId;
+				commitPrecheckedTerminal(pi, unitId, span, newClass, false);
+				pi.appendEntry(SAM_LEDGER_CUSTOM_TYPE, record);
+				updatePrecheckedUnitInMemory(unitId, newClass);
+				emit(ctx, `sam: unit ${unitId} settled as PRE-CHECKED (no model audit — auditDepth=none): pre-checks ${passed}/${passed + failedCount} passed (${record.retrievalId})`);
+				return { ok: true, line: { ...preCheckedLine, retrievalId: record.retrievalId }, skipped: false };
+			}
+			if (failed) {
+				const failedWhy = pre !== undefined ? `the pre-checks failed (refuted claims: ${pre.negatives}, hard errors: ${pre.hardErrors}) — no model audit (auditDepth=none)` : "the pre-checks failed — no model audit (auditDepth=none)";
+				const record = weakSettlementRecord(unitId, stub, [], `audit-failed: precheck-failed — ${failedWhy}`, undefined, pre !== undefined ? pre.block : closePrechecksSection(unitId));
+				nameSupersededSettlement(branch, unitId, record);
+				commitPrecheckedTerminal(pi, unitId, span, newClass, true);
+				pi.appendEntry(SAM_LEDGER_CUSTOM_TYPE, record);
+				updatePrecheckedUnitInMemory(unitId, newClass);
+				emit(ctx, `sam: unit ${unitId} settled as UNVERIFIED (audit-failed: precheck-failed) — the pre-checks refuted the stub; no model audit (auditDepth=none)`);
+				return { ok: false, line: { unitId, form: "unverifiedAuditFailed", reason: "precheck-failed", why: failedWhy, stubLines: lines, stubChars: chars, overrideHint: hint }, skipped: false };
+			}
+			const record = precheckedSettlementRecord(unitId, stub, pre !== undefined ? pre.block : undefined, Date.now());
+			nameSupersededSettlement(branch, unitId, record);
+			commitPrecheckedTerminal(pi, unitId, span, newClass, false);
+			pi.appendEntry(SAM_LEDGER_CUSTOM_TYPE, record);
+			updatePrecheckedUnitInMemory(unitId, newClass);
+			emit(ctx, `sam: unit ${unitId} settled as PRE-CHECKED (no model audit — auditDepth=none): pre-checks ${passed}/${passed + failedCount} passed (${record.retrievalId})`);
+			return { ok: true, line: { ...preCheckedLine, retrievalId: record.retrievalId }, skipped: false };
+		} catch (err) {
+			const detail = err instanceof Error ? err.message : String(err);
+			console.error(`sam: prechecked settle failed for unit ${unitId}: ${detail}`);
+			emit(ctx, `sam: WARNING — the pre-checked settlement could not be committed for unit ${unitId} (the close record stays the source of record): ${detail}`, "error");
+			return failed ? { ok: false, line: { unitId, form: "unverifiedAuditFailed", reason: "precheck-failed", why: "the pre-checked settlement commit failed (operator log has the detail)", stubLines: lines, stubChars: chars, overrideHint: hint }, skipped: false } : { ok: false, line: preCheckedLine, skipped: false };
+		}
+	}
+
+	/** 2026-11-27: the resolve terminal of the deterministic settlement (the
+	 *  commitCloseAuditItem / commitWeakAudit shape — basis close-audit, the
+	 *  span's terminal fields, the verdict class; the gate reason rides on
+	 *  the failed path). */
+	function commitPrecheckedTerminal(pi: ExtensionAPI, unitId: number, span: CloseAuditUnit["span"], verdictClass: "PRE-CHECKED" | "UNVERIFIED-AUDIT-FAILED", failed: boolean): void {
+		const resolveRecord: SamResolveRecord = {
+			v: 1, kind: "resolve", unitId, basis: "close-audit",
+			spanFirstId: span.spanFirstId, spanLastId: span.spanLastId,
+			entryIds: [...span.entryIds], stub: span.stub,
+			verdict: verdictClass, gateReasons: failed ? ["precheck-failed"] : [], ts: Date.now(),
+		};
+		pi.appendEntry(SAM_LEDGER_CUSTOM_TYPE, resolveRecord);
+	}
+
+	/** 2026-11-27: the in-memory unit update of the deterministic settlement
+	 *  (the commitWeakAudit / commitCloseAuditItem pattern — resolved +
+	 *  close-audit basis + the verdict class; the pending-close entry is
+	 *  consumed; the governor's guard facts + cache ledger note the commit). */
+	function updatePrecheckedUnitInMemory(unitId: number, verdictClass: "PRE-CHECKED" | "UNVERIFIED-AUDIT-FAILED"): void {
+		const u = state.ledger.units.find((x) => x.unitId === unitId);
+		if (u) {
+			u.state = "resolved";
+			u.resolvedBasis = "close-audit";
+			u.verdict = { class: verdictClass };
+		}
+		state.pendingCloses = state.pendingCloses.filter((pc) => pc.unitId !== unitId);
+		state.governor.guardFacts.push({ unitId, kind: "close-audit", basis: verdictClass, sinceSettle: state.governor.settleCount });
+		state.governor.cacheLedger.noteCommit("close-audit", Date.now());
+	}
+
+	/** 2026-11-27: name the lower-rung settlement this one supersedes (the
+	 *  commitCloseAuditItem pattern — the LAST settlement record for the unit
+	 *  on the branch; absent ⇒ nothing to name). */
+	function nameSupersededSettlement(branch: PlainEntry[], unitId: number, record: { supersedes?: string }): void {
+		for (let i = branch.length - 1; i >= 0; i--) {
+			const e = branch[i];
+			if (e.kind !== "custom" || e.customType !== SAM_LEDGER_CUSTOM_TYPE) continue;
+			const d = e.data as { kind?: unknown; unitId?: unknown; retrievalId?: unknown } | undefined;
+			if (d?.kind === "settlement" && d.unitId === unitId && typeof d.retrievalId === "string") {
+				record.supersedes = d.retrievalId;
+				break;
+			}
+		}
+	}
+
 	// v0.0.25 (2026-10-25, summary child): FORK MODE — the STUB STAGE.
 	// The SUMMARY CHILD (a fork of the working session; model-free prepare
 	// at "sam-prepare-stub", fork at the leaf, no unit lookup) summarizes
@@ -4315,7 +4507,7 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 					}
 				return undefined;
 			}
-			return { block: pre.block, positives: pre.positives, commands: pre.commands, hardErrors: pre.hardErrors };
+			return { block: pre.block, positives: pre.positives, commands: pre.commands, hardErrors: pre.hardErrors, negatives: pre.negatives };
 		} catch (err) {
 			console.error(`sam: pre-check run failed (the close proceeds without the pre-check block): ${err instanceof Error ? err.message : String(err)}`);
 			return undefined;
@@ -4361,6 +4553,12 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 		// impossible (no model-written stub to carry it). The decision
 		// rides the close record and the pipeline (one ruler on all paths).
 		const decision = decideCloseAuditDepth(ctx, "", toolDepth);
+		// 2026-11-27 (allow-upgrade): refuse-don't-clamp above the ceiling —
+		// nothing is recorded (the stub stage has not run).
+		const forkUpgradeRefusal = auditUpgradeRefusal(decision);
+		if (forkUpgradeRefusal !== undefined) {
+			return { content: [{ type: "text", text: forkUpgradeRefusal }], details: { unitId: null, rejected: "audit-upgrade-refused" } };
+		}
 		// D5 (stubless arm): classify on the RESOLVED stub (a kind:"stub"
 		// entry is latest-wins) — re-summary of the same unit or new unit.
 		const lastClose = lastCloseRecord(branch);
@@ -4394,8 +4592,9 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 			console.error(`sam: D10-A compaction arm failed for unit ${unitId} (${err instanceof Error ? err.message : String(err)}) — the stub/audit children may fold (the takeover + D9 hatch remain the rescue)`);
 		}
 		try {
+			// 2026-11-27: no audit progress line for the pre-checked close (no model audit runs).
 			onUpdate?.({
-				content: [{ type: "text", text: `summarizing the closed span (summary child)… (${decision.depth} audit${decision.depthSource === "tool-override" ? ", depth override" : ""})` }],
+				content: [{ type: "text", text: decision.depth === "none" ? "summarizing the closed span (summary child)… (pre-checked settle — no model audit)" : `summarizing the closed span (summary child)… (${decision.depth} audit${decision.depthSource === "tool-override" ? ", depth override" : ""})` }],
 				details: undefined,
 			});
 			const stage = await runStubChildStage(ctx, unitId, signal);
@@ -4425,12 +4624,24 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				const u = state.ledger.units.find((x) => x.unitId === unitId);
 				if (u) u.stub = stage.stub;
 				const decisionNow = decideCloseAuditDepth(ctx, stage.stub, toolDepth);
+				// 2026-11-27 (allow-upgrade): the pre-stub refusal covers this path too (same depth inputs — no retire-carry marker in fork mode); kept as a fail-safe.
+				const rsRefusal = auditUpgradeRefusal(decisionNow);
+				if (rsRefusal !== undefined) {
+					return { content: [{ type: "text", text: rsRefusal }], details: { unitId, reSummary: true, rejected: "audit-upgrade-refused" } };
+				}
 				offerCloseGoalNudge(ctx); // v4 (2026-10-04): a re-summary is also a close (every time on close, until adjust_goal)
 				attemptRetireOffer(ctx); // v5 RETIRE (2026-10-06): fail-safe — never touches the close
-				onUpdate?.({ content: [{ type: "text", text: auditProgressLine(decisionNow, stage.stub) }], details: undefined });
-				let raResult;
+				if (decisionNow.depth !== "none") onUpdate?.({ content: [{ type: "text", text: auditProgressLine(decisionNow, stage.stub) }], details: undefined });
+				let raResult: { ok: boolean; line: CloseAuditLine; skipped?: boolean };
+				let raSkipped = false;
 				try {
-					raResult = await runCloseAuditPipeline(pi, ctx, signal, { unitId, stub: stage.stub, span: ra.span }, decisionNow, arm, (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }));
+					if (decisionNow.depth === "none") {
+						// 2026-11-27 (pre-checks only): no model audit — the deterministic pre-checked settlement (the stub entry above is committed — latest-wins; the settlement is rung 0).
+						raResult = await settlePrecheckedClose(pi, ctx, unitId, stage.stub, ra.span, decisionNow, signal);
+						raSkipped = raResult.skipped === true;
+					} else {
+						raResult = await runCloseAuditPipeline(pi, ctx, signal, { unitId, stub: stage.stub, span: ra.span }, decisionNow, arm, (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }));
+					}
 				} catch (err) {
 					console.error(`sam: close-audit unit ${unitId} pipeline crashed — the stub update stays committed: ${err instanceof Error ? err.message : String(err)}`);
 					commitWeakAudit(pi, ctx, unitId, stage.stub, "pipeline-crashed", "the audit pipeline crashed", ra.span);
@@ -4443,7 +4654,7 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				// compaction aborts the turn, the ack restarts it).
 				const foldFacts = foldFactsForClose({ line: raResult.line, unitId, decision: decisionNow, ctx });
 				if (autoFoldDue(foldFacts)) triggerSamFold(ctx, "auto");
-				return { content: [{ type: "text", text: closeAuditResultWithFold(raResult.line, foldOfferForClose(foldFacts)) }], details: { unitId, reSummary: true, closed: true, audit: raResult.ok ? "settled" : "unverifiedAuditFailed" } };
+				return { content: [{ type: "text", text: raSkipped ? precheckedSkipText(unitId, lastStrength) : closeAuditResultWithFold(raResult.line, foldOfferForClose(foldFacts)) }], details: { unitId, reSummary: true, closed: true, audit: raSkipped ? "preChecked-skipped" : raResult.ok ? "settled" : "unverifiedAuditFailed" } };
 			}
 			// New unit: the span runs from the last real user turn (the fork
 			// child has summarized exactly this span).
@@ -4510,17 +4721,28 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 					details: { unitId, closed: true, audit: "unverifiedAuditFailed" },
 				};
 			}
-			// v0.0.25: the PLACEHOLDER settlement — the unit is weak-settled
-			// ("summary child, audit pending") BEFORE the audit runs, so a
-			// crash between close and verdict leaves a weak settlement (the
-			// D9 hatch shape); the real settlement supersedes it at verdict
-			// (commitCloseAuditItem / commitWeakAudit).
-			pi.appendEntry(SAM_LEDGER_CUSTOM_TYPE, pendingSummarySettlementRecord(unitId, stage.stub, "", closePrechecksSection(unitId)));
+			if (decision.depth !== "none") {
+				// v0.0.25: the PLACEHOLDER settlement — the unit is weak-settled
+				// ("summary child, audit pending") BEFORE the audit runs, so a
+				// crash between close and verdict leaves a weak settlement (the
+				// D9 hatch shape); the real settlement supersedes it at verdict
+				// (commitCloseAuditItem / commitWeakAudit). Absent under
+				// auditDepth=none — no audit is pending, the pre-checked
+				// settlement lands directly (2026-11-27).
+				pi.appendEntry(SAM_LEDGER_CUSTOM_TYPE, pendingSummarySettlementRecord(unitId, stage.stub, "", closePrechecksSection(unitId)));
+			}
 			stageSpanProof(state, unitId, thisSpan.span, branchAfterClose);
-			onUpdate?.({ content: [{ type: "text", text: auditProgressLine(decision, stage.stub) }], details: undefined });
-			let result;
+			if (decision.depth !== "none") onUpdate?.({ content: [{ type: "text", text: auditProgressLine(decision, stage.stub) }], details: undefined });
+			let result: { ok: boolean; line: CloseAuditLine; skipped?: boolean };
+			let precheckedSkipped = false;
 			try {
-				result = await runCloseAuditPipeline(pi, ctx, signal, { unitId, stub: stage.stub, span: thisSpan.span }, decision, arm, (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }));
+				if (decision.depth === "none") {
+					// 2026-11-27 (pre-checks only): no model audit — the deterministic pre-checked settlement (forced pre-checks; failed checks ⇒ UNVERIFIED "precheck-failed").
+					result = await settlePrecheckedClose(pi, ctx, unitId, stage.stub, thisSpan.span, decision, signal);
+					precheckedSkipped = result.skipped === true;
+				} else {
+					result = await runCloseAuditPipeline(pi, ctx, signal, { unitId, stub: stage.stub, span: thisSpan.span }, decision, arm, (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }));
+				}
 			} catch (err) {
 				// F1 honesty: the close was committed BEFORE the audit — say
 				// so (a mid-pipeline crash must never read as "nothing
@@ -4533,7 +4755,7 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 			// v0.0.50: the fold offer rides the close result (foldFactsForClose); `auto` folds itself.
 			const foldFacts = foldFactsForClose({ line: result.line, unitId, decision, ctx });
 			if (autoFoldDue(foldFacts)) triggerSamFold(ctx, "auto");
-			return { content: [{ type: "text", text: closeAuditResultWithFold(result.line, foldOfferForClose(foldFacts)) }], details: { unitId, closed: true, audit: result.ok ? "settled" : "unverifiedAuditFailed" } };
+			return { content: [{ type: "text", text: precheckedSkipped ? precheckedSkipText(unitId, undefined) : closeAuditResultWithFold(result.line, foldOfferForClose(foldFacts)) }], details: { unitId, closed: true, audit: precheckedSkipped ? "preChecked-skipped" : result.ok ? "settled" : "unverifiedAuditFailed" } };
 		} finally {
 			// F5: the arm is owned by this function — disarm here,
 			// regardless of the stage refusal or the verdict. Best-effort:
@@ -4905,6 +5127,13 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 		emit(ctx, `sam: unit ${unitId} has no close record in view — nothing to re-audit`, "error");
 		return;
 	}
+	// v0.0.25: a kind:"stub" ledger entry (the summary child's own commit
+	// / an update_unit correction) is LATEST-WINS — the explicit re-audit
+	// lever audits the RESOLVED stub, not the close record's original.
+	// 2026-11-27: the decision is derived HERE (before the settled check —
+	// that check's "no higher settle possible" wording depends on it).
+	const stubNow = resolvedStubFor(branch, unitId) ?? rec.stub;
+	const decision = decideCloseAuditDepth(ctx, stubNow); // 2026-10-06: single derivation (command + marker overrides included); v0.0.25: the RESOLVED stub
 	if (settledUnitIds(branch).has(unitId)) {
 		const strength = lastSettlementStrengthFor(branch, unitId);
 		// MEDIUM AUDIT TIER (2026-10-17): STRONG (VERIFIED / CORRECTIONS) is final;
@@ -4918,12 +5147,8 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 		// D9, re-rung 2026-10-17: a MEDIUM (PLAUSIBLE) or WEAK (NOT-YET-VERIFIED
 		// light / UNVERIFIED audit-failed) settlement is an UPGRADE target — the
 		// re-audit (full, by the command's resolution) replaces it on success.
-		emit(ctx, `sam: unit ${unitId} is currently settled with a non-verifying status (${strength === "MEDIUM" ? "PLAUSIBLE" : "light / audit-failed"}) — the re-audit runs now; a full verdict will supersede it`);
+		emit(ctx, `sam: unit ${unitId} is currently settled with a non-verifying status (${strength === "MEDIUM" ? "PLAUSIBLE" : "light / audit-failed"}) — ${decision.depth === "none" ? "auditDepth=none settles pre-checked (no model audit): the pre-checked settlement can only supersede a PRE-CHECKED one" : "the re-audit runs now; a full verdict will supersede it"}`);
 	}
-	// v0.0.25: a kind:"stub" ledger entry (the summary child's own commit
-	// / an update_unit correction) is LATEST-WINS — the explicit re-audit
-	// lever audits the RESOLVED stub, not the close record's original.
-	const stubNow = resolvedStubFor(branch, unitId) ?? rec.stub;
 	const folded = foldedEntryIdSet(state.ledger, branch);
 	const ra = resolveCloseUnitSpan(branch, { unitId: rec.unitId, stub: stubNow, toolCallId: rec.toolCallId, closeRecordIndex: rec.index }, folded);
 	if (!ra.ok) {
@@ -4934,8 +5159,19 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 	// decision fields stay as recorded at fresh close); the decision for THIS
 	// attempt is re-derived with the same closeAuditDecision (one ruler on all
 	// paths — 2026-10-03 decision-in-ledger) and handed to the pipeline.
-	const decision = decideCloseAuditDepth(ctx, stubNow); // 2026-10-06: single derivation (command + marker overrides included); v0.0.25: the RESOLVED stub
-	const result = await runCloseAuditPipeline(pi, ctx, new AbortController().signal, { unitId: rec.unitId, stub: stubNow, span: ra.span }, decision);
+	// 2026-11-27 (allow-upgrade): refuse-don't-clamp above the ceiling — nothing was recorded (the close stands as-is).
+	const reauditRefusal = auditUpgradeRefusal(decision);
+	if (reauditRefusal !== undefined) {
+		emit(ctx, reauditRefusal, "error");
+		return;
+	}
+	const result: { ok: boolean; line: CloseAuditLine; skipped?: boolean } = decision.depth === "none"
+		? await settlePrecheckedClose(pi, ctx, rec.unitId, stubNow, ra.span, decision, new AbortController().signal)
+		: await runCloseAuditPipeline(pi, ctx, new AbortController().signal, { unitId: rec.unitId, stub: stubNow, span: ra.span }, decision);
+	if (result.skipped === true) {
+		emit(ctx, precheckedSkipText(rec.unitId, lastSettlementStrengthFor(branch, rec.unitId)), "error");
+		return;
+	}
 	if (!result.ok) {
 		emit(ctx, closeAuditResultLine(result.line), "error");
 		return;
@@ -4944,7 +5180,9 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 	// turn needed (the v3e ack→settle pattern is superseded for the close
 	// dial; the settle boundary remains the idempotent backstop). Nothing is
 	// folded at close, and the original stays retrievable.
-	emit(ctx, `sam: unit ${unitId} re-audited — settlement + resolve terminal (basis close-audit) committed at verdict; nothing is folded at close, and the original stays retrievable`);
+	emit(ctx, decision.depth === "none"
+		? `sam: unit ${unitId} settled pre-checked (no model audit — auditDepth=none); nothing is folded at close, and the original stays retrievable`
+		: `sam: unit ${unitId} re-audited — settlement + resolve terminal (basis close-audit) committed at verdict; nothing is folded at close, and the original stays retrievable`);
 }
 
 	// v4 (S6): the close_unit tool surface is the v4 copy (N units per turn,
@@ -5062,7 +5300,10 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				const toolDepth: "light" | "medium" | "full" | undefined =
 					params.depth === "light" || params.depth === "medium" || params.depth === "full" ? params.depth : undefined;
 				const inFlightDecision = decideCloseAuditDepth(ctx, params.stub, toolDepth);
-				onUpdate?.({ content: [{ type: "text", text: auditProgressLine(inFlightDecision, params.stub) }], details: undefined });
+				// 2026-11-27: no in-flight audit line for the pre-checked close —
+				// no model audit runs, so "auditing the summary…" would be a lie
+				// (auditProgressLine's caller contract).
+				if (inFlightDecision.depth !== "none") onUpdate?.({ content: [{ type: "text", text: auditProgressLine(inFlightDecision, params.stub) }], details: undefined });
 
 				// D5 (re-audit discriminator): the model's same-stub close re-audits
 				// the last weakly-settled unit; a strong settlement is final (the
@@ -5092,11 +5333,23 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 						}
 						offerCloseGoalNudge(ctx); // v4 (2026-10-04): a re-audit close is also a close (Paul: every time on close, until adjust_goal)
 						attemptRetireOffer(ctx); // v5 RETIRE (2026-10-06): the first close of the post-fold span is the offer moment (fail-safe — never touches the close)
-						let raResult;
+						let raResult: { ok: boolean; line: CloseAuditLine; skipped?: boolean };
+						let raSkipped = false;
 						let decision: CloseAuditDecision | undefined;
 						try {
 							decision = decideCloseAuditDepth(ctx, lastResolvedStub, toolDepth); // 2026-10-06: single derivation (the carrier marker ⇒ light, as before; v0.0.14: the model's depth-arg FULL override); v0.0.25: the RESOLVED stub (a kind:"stub" entry supersedes the close record's stub, latest-wins)
-							raResult = await runCloseAuditPipeline(pi, ctx, signal, { unitId: lastClose.unitId, stub: lastResolvedStub, span: ra.span }, decision, undefined, (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }));
+							// 2026-11-27 (allow-upgrade): refuse-don't-clamp above the ceiling — nothing was recorded (the close record stands as-is).
+							const raRefusal = auditUpgradeRefusal(decision);
+							if (raRefusal !== undefined) {
+								return { content: [{ type: "text", text: raRefusal }], details: { unitId: lastClose.unitId, reAudit: true, rejected: "audit-upgrade-refused" } };
+							}
+							if (decision.depth === "none") {
+								// 2026-11-27 (pre-checks only): no model audit — the deterministic pre-checked settlement (forced pre-checks; failed checks ⇒ UNVERIFIED "precheck-failed").
+								raResult = await settlePrecheckedClose(pi, ctx, lastClose.unitId, lastResolvedStub, ra.span, decision, signal);
+								raSkipped = raResult.skipped === true;
+							} else {
+								raResult = await runCloseAuditPipeline(pi, ctx, signal, { unitId: lastClose.unitId, stub: lastResolvedStub, span: ra.span }, decision, undefined, (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }));
+							}
 						} catch (err) {
 							console.error(`sam: close-audit unit ${lastClose.unitId} pipeline crashed — the close stays committed: ${err instanceof Error ? err.message : String(err)}`);
 							// D9: the pipeline's own catch should have committed the
@@ -5108,7 +5361,7 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 						// v0.0.50: the fold offer rides the re-audit result (decision may be undefined — the rulers stay null, F3).
 						const foldFacts = foldFactsForClose({ line: raResult.line, unitId: lastClose.unitId, decision, ctx });
 						if (autoFoldDue(foldFacts)) triggerSamFold(ctx, "auto");
-						return { content: [{ type: "text", text: closeAuditResultWithFold(raResult.line, foldOfferForClose(foldFacts)) }], details: { unitId: lastClose.unitId, reAudit: true, closed: true, audit: raResult.ok ? "settled" : "unverifiedAuditFailed" } };
+						return { content: [{ type: "text", text: raSkipped ? precheckedSkipText(lastClose.unitId, lastStrength) : closeAuditResultWithFold(raResult.line, foldOfferForClose(foldFacts)) }], details: { unitId: lastClose.unitId, reAudit: true, closed: true, audit: raSkipped ? "preChecked-skipped" : raResult.ok ? "settled" : "unverifiedAuditFailed" } };
 					}
 					const guard = closeCandidateSpanOk(branch, lastClose.index, toolCallId, folded);
 					if (guard === "no-new-work") {
@@ -5149,6 +5402,13 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				// close record, and handed to the pipeline below: the extension
 				// dispatches exactly what the ledger shows.
 				const decision = decideCloseAuditDepth(ctx, params.stub, toolDepth); // 2026-10-06: single derivation (command + marker overrides included; 2026-10-17: the model's depth-arg upgrade lever, R7)
+				// 2026-11-27 (allow-upgrade): refuse-don't-clamp above the ceiling —
+				// NOTHING is recorded (the close record is committed below, after
+				// this guard — a refused close leaves the ledger untouched).
+				const upgradeRefusal = auditUpgradeRefusal(decision);
+				if (upgradeRefusal !== undefined) {
+					return { content: [{ type: "text", text: upgradeRefusal }], details: { unitId: null, rejected: "audit-upgrade-refused" } };
+				}
 				// v5 RETIRE light-carry (2026-10-06, Paul: the retire-upgrade close is
 				// ALWAYS light — a curated carry-over ("copy selected data from a to
 				// b"); the carried-over claims are taken over as-is, not re-derived).
@@ -5214,9 +5474,16 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 					};
 				}
 				stageSpanProof(state, unitId, thisSpan.span, branchNow);
-				let result;
+				let result: { ok: boolean; line: CloseAuditLine; skipped?: boolean };
+				let precheckedSkipped = false;
 				try {
-					result = await runCloseAuditPipeline(pi, ctx, signal, { unitId, stub: params.stub, span: thisSpan.span }, decision, undefined, (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }));
+					if (decision.depth === "none") {
+						// 2026-11-27 (pre-checks only): no model audit — the deterministic pre-checked settlement (forced pre-checks; failed checks ⇒ UNVERIFIED "precheck-failed").
+						result = await settlePrecheckedClose(pi, ctx, unitId, params.stub, thisSpan.span, decision, signal);
+						precheckedSkipped = result.skipped === true;
+					} else {
+						result = await runCloseAuditPipeline(pi, ctx, signal, { unitId, stub: params.stub, span: thisSpan.span }, decision, undefined, (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }));
+					}
 				} catch (err) {
 					// F1 honesty: the close was committed BEFORE the audit —
 					// say so (a mid-pipeline crash must never read as
@@ -5231,8 +5498,8 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				const foldFacts = foldFactsForClose({ line: result.line, unitId, decision, ctx });
 				if (autoFoldDue(foldFacts)) triggerSamFold(ctx, "auto");
 				return {
-					content: [{ type: "text", text: closeAuditResultWithFold(result.line, foldOfferForClose(foldFacts)) }],
-					details: { unitId, closed: true, audit: result.ok ? "settled" : "unverifiedAuditFailed" },
+					content: [{ type: "text", text: precheckedSkipped ? precheckedSkipText(unitId, undefined) : closeAuditResultWithFold(result.line, foldOfferForClose(foldFacts)) }],
+					details: { unitId, closed: true, audit: precheckedSkipped ? "preChecked-skipped" : result.ok ? "settled" : "unverifiedAuditFailed" },
 				};
 			} catch (err) {
 				// F1: fail open — nothing recorded, the model keeps working.

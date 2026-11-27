@@ -28,7 +28,7 @@ import factory, { __setCloseAuditRunner, type CloseAuditRunner } from "../extens
 /* ══ A. the pure core ════════════════════════════════════════════════════ */
 
 test("depth record: the shape + the total validator + latest-wins (latestAuditDepth)", () => {
-	assert.deepEqual([...DEPTH_VALUES], ["auto", "full", "medium", "light"], "the four exact values (medium added 2026-10-17)");
+	assert.deepEqual([...DEPTH_VALUES], ["auto", "full", "medium", "light", "none"], "the five exact values (medium added 2026-10-17, none 2026-11-27)");
 	const ok: SamDepthRecord = { v: 1, kind: "depth", depth: "light", ts: 1 };
 	assert.equal(parseSamRecord(ok)?.kind, "depth", "a valid record parses");
 	// malformed ⇒ undefined (the ledger never counts depth garbage)

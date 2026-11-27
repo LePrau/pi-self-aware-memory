@@ -38,8 +38,11 @@ export type VerdictClass = "VERIFIED" | "CORRECTIONS" | "NOT-YET-VERIFIED" | "PL
  *  the synthesized settlement's class for system-retired units (a system
  *  record, not a model reply — committed, not parsed). Old ledger records
  *  are unaffected by the added PLAUSIBLE class (the parser adds a rung,
- *  never rewrites an old record). */
-export type LedgerVerdictClass = VerdictClass | "UNVERIFIED-AUDIT-FAILED" | "AUTO-RETIRE";
+ *  never rewrites an old record). "PRE-CHECKED" (2026-11-27, pre-checks-only
+ *  close: auditDepth=none) is the deterministic settlement's class — the stub +
+ *  pre-check block only, no model audit ran; committed, never parsed, rung 0
+ *  (below NOT-YET-VERIFIED — any model settlement supersedes it). */
+export type LedgerVerdictClass = VerdictClass | "UNVERIFIED-AUDIT-FAILED" | "AUTO-RETIRE" | "PRE-CHECKED";
 
 export interface Verdict {
 	class: VerdictClass;

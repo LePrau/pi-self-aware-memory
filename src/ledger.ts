@@ -101,6 +101,10 @@ export interface SamPrecheckRecord {
 	};
 	commands: number;
 	hardErrors: number;
+	/** 2026-11-27 (pre-checks-only close): the claims the checks REFUTED (the
+	 *  PrecheckResult twin field) — negatives > 0 settles the close UNVERIFIED
+	 *  under auditDepth=none. */
+	negatives: number;
 }
 
 /**
@@ -241,9 +245,11 @@ export interface SamModeRecord {
 }
 
 /** Audit-depth dial values — the exact-value contract (same convention as the
- *  delivery dial): exactly "auto", "full", "medium" or "light"; anything
- *  else ⇒ unset. (MEDIUM AUDIT TIER 2026-10-17, Paul: "medium" added.) */
-export type SamAuditDepth = "auto" | "full" | "medium" | "light";
+ *  delivery dial): exactly "auto", "full", "medium", "light" or "none";
+ *  anything else ⇒ unset. (MEDIUM AUDIT TIER 2026-10-17, Paul: "medium" added;
+ *  2026-11-27: "none" — the pre-checks-only close: no model audit, the close
+ *  settles pre-checked.) */
+export type SamAuditDepth = "auto" | "full" | "medium" | "light" | "none";
 
 /** 2026-10-06 (Paul): the in-session audit-depth switch (`/sam depth <m>`).
  *  Latest-wins over the branch; the env dial SAM_AUDIT_DEPTH stays the machine
@@ -280,7 +286,7 @@ const MODE_VALUES: readonly SamMode[] = ["display", "manual", "assisted", "auto"
 
 /** The depth-switch values (the exact-value convention; the handler rejects
  *  anything else with the list). */
-export const DEPTH_VALUES: readonly SamAuditDepth[] = ["auto", "full", "medium", "light"];
+export const DEPTH_VALUES: readonly SamAuditDepth[] = ["auto", "full", "medium", "light", "none"];
 
 function isRecord(data: unknown): data is SamRecord {
 	if (!data || typeof data !== "object") return false;

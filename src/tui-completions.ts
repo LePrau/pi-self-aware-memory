@@ -32,15 +32,15 @@ export const SAM_COMPLETION_SUBCOMMANDS: SamCompletionItem[] = [
 	{ value: "reaudit", label: "reaudit", description: "re-audit unit <n> (same stub)" },
 	{ value: "undo", label: "undo", description: "undo the last close" },
 	{ value: "retrieve", label: "retrieve", description: 'sam_retrieve <id> ["exact-text"]' },
-	{ value: "settings", label: "settings", description: "SAM settings menu (13 dials; pi's /settings is hardcoded)" },
+	{ value: "settings", label: "settings", description: "SAM settings menu (17 dials; pi's /settings is hardcoded)" },
 ];
 
-/** v0.0.20: the 14 dial keys (v0.0.24 added forkMode; v0.0.25 added
- * summaryMode) — mirrors SAM_DIALS in settings.ts (hardcoded to keep this
- * module host-import-free; test/settings.test.ts asserts the two stay in
- * sync). */
+/** v0.0.20: the dial keys — mirrors SAM_DIALS in settings.ts (hardcoded to
+ * keep this module host-import-free; test/settings.test.ts asserts the two
+ * stay in sync). 2026-11-27: allowUpgrade (SAM_AUDIT_ALLOW_UPGRADE, onoff,
+ * default on). */
 export const SAM_SETTINGS_COMPLETIONS: SamCompletionItem[] = (
-	"auditDepth calmAuditDepth forkMode summaryMode auditTimeoutMs auditTimeoutMediumMs auditTimeoutFullMs retireChars pressureHeadroom orphanKeep nudge nudgeReasoningChars nudgeReasoningCalls statusLine prechecks foldAfterClose" // v0.0.50: the fold-after-close dial (off|band|half|always|auto)
+	"auditDepth allowUpgrade calmAuditDepth forkMode summaryMode auditTimeoutMs auditTimeoutMediumMs auditTimeoutFullMs retireChars pressureHeadroom orphanKeep nudge nudgeReasoningChars nudgeReasoningCalls statusLine prechecks foldAfterClose" // v0.0.50: the fold-after-close dial (off|band|half|always|auto); 2026-11-27: allowUpgrade
 )
 	.split(" ")
 	.map((k) => ({ value: `settings ${k}`, label: k, description: "dial" }));

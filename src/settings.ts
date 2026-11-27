@@ -88,7 +88,8 @@ export interface SamDialDef {
  * and SAM_AUDIT_TIMEOUT_MAX_MS (an internal clamp constant, not a dial).
  */
 export const SAM_DIALS: readonly SamDialDef[] = [
-	{ key: "auditDepth", envKey: "SAM_AUDIT_DEPTH", kind: "enum", default: () => "auto", enumValues: ["auto", "light", "medium", "full"], menuLabel: "audit depth", description: "how thoroughly each closed unit is checked" },
+	{ key: "auditDepth", envKey: "SAM_AUDIT_DEPTH", kind: "enum", default: () => "auto", enumValues: ["auto", "light", "medium", "full", "none"], menuLabel: "audit depth", description: "how thoroughly each closed unit is checked (none = pre-checks only, no model audit)" },
+	{ key: "allowUpgrade", envKey: "SAM_AUDIT_ALLOW_UPGRADE", kind: "onoff", default: () => true, menuLabel: "audit upgrades", description: "allow audit requests above the audit-depth setting (off = refused while set)" },
 	{ key: "calmAuditDepth", envKey: "SAM_AUDIT_CALM_DEPTH", kind: "enum", default: () => "medium", enumValues: ["light", "medium", "full"], menuLabel: "calm-zone audit depth", description: "the depth auto uses while far below the compaction line" },
 	{ key: "forkMode", envKey: "SAM_FORK_MODE", kind: "enum", default: () => "sam", enumValues: ["sam", "native"], menuLabel: "branch-audit fork mode", description: "the branch audit's child file — sam: reduced after compaction, native: pi's full fork" },
 	{ key: "summaryMode", envKey: "SAM_SUMMARY_MODE", kind: "enum", default: () => "main", enumValues: ["main", "fork"], menuLabel: "summary mode", description: "who writes the close summary — main: in-session (default); fork: discouraged for now" },

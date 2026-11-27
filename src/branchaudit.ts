@@ -385,7 +385,7 @@ export interface SamSettlementRecord {
 	 *  2026-10-17: + PLAUSIBLE (the medium-tier outcome — a thorough audit
 	 *  that cannot fully verify says PLAUSIBLE instead of hiding the
 	 *  unverified in markers) */
-	verdict: "VERIFIED" | "CORRECTIONS" | "PLAUSIBLE" | "NOT-YET-VERIFIED" | "UNVERIFIED-AUDIT-FAILED" | "UNAUDITABLE" | "AUTO-RETIRE";
+	verdict: "VERIFIED" | "CORRECTIONS" | "PLAUSIBLE" | "NOT-YET-VERIFIED" | "UNVERIFIED-AUDIT-FAILED" | "UNAUDITABLE" | "AUTO-RETIRE" | "PRE-CHECKED";
 	sections: Record<string, string>;
 	line: string;
 	auditFile: string;
@@ -522,6 +522,50 @@ export function weakSettlementRecord(
 		auditFile: "", // no auditor reply exists — the close record is the evidence
 		replyId: null,
 		parsedClean: false,
+		ts: timestamp ?? Date.now(),
+	};
+}
+
+/**
+ * 2026-11-27 (pre-checks-only close, auditDepth=none): the DETERMINISTIC
+ * settlement — no model audit ran, so there is no auditor reply; the stub +
+ * the pre-check block (rendered positives, if any) are committed as
+ * PRE-CHECKED (rung 0 — superseded by ANY model settlement; the claims
+ * stand "verify before acting" exactly as NOT-YET-VERIFIED's do). Deterministic
+ * retrieval id over the close identity + stub (stable across re-closes of the
+ * same unit — idempotence).
+ */
+export function precheckedRetrievalIdOf(unitId: number, stub: string): string {
+	const h = createHash("sha256");
+	h.update("sam-prechecked\0");
+	h.update(String(unitId));
+	h.update("\0");
+	h.update(stub ?? "");
+	return h.digest("hex").slice(0, 12);
+}
+
+export function precheckedSettlementRecord(
+	unitId: number,
+	stub: string,
+	prechecks?: string, // 2026-11-18 (Phase D) parity: the rendered positives block (absent = omitted)
+	timestamp?: number,
+): SamSettlementRecord {
+	const sections: Record<string, string> = { STUB: stub };
+	if (prechecks !== undefined && prechecks.trim() !== "") {
+		sections[PRECHECKS_SECTION] = prechecks.trim();
+	}
+	const id = precheckedRetrievalIdOf(unitId, stub);
+	return {
+		v: 1,
+		kind: "settlement",
+		unitId,
+		retrievalId: id,
+		verdict: "PRE-CHECKED",
+		sections,
+		line: settlementLine(id, "PRE-CHECKED", sections),
+		auditFile: "", // no auditor reply exists — the close record is the evidence
+		replyId: null,
+		parsedClean: true, // a deterministic settlement — no model reply to parse
 		ts: timestamp ?? Date.now(),
 	};
 }
@@ -688,7 +732,9 @@ export function settlementBlock(r: SamSettlementRecord, superseded?: readonly nu
 						: `## u${r.unitId} — NOT-YET-VERIFIED (light) · ${r.retrievalId}`
 					: v === "UNVERIFIED-AUDIT-FAILED"
 						? `## u${r.unitId} — UNVERIFIED (audit-failed) · ${r.retrievalId}`
-						: `## u${r.unitId} — ${v} · ${r.retrievalId}`;
+						: v === "PRE-CHECKED"
+							? `## u${r.unitId} — PRE-CHECKED (pre-checks only) · ${r.retrievalId}`
+							: `## u${r.unitId} — ${v} · ${r.retrievalId}`;
 	const lines = [head];
 	if (superseded !== undefined && superseded.length > 0) {
 		lines.push(supersedesLine(r.unitId, superseded)); // v5 RETIRE: the carried content rides here
@@ -713,6 +759,17 @@ export function settlementBlock(r: SamSettlementRecord, superseded?: readonly nu
 		if (r.sections["REASON"]) lines.push(sectionBlock("REASON", r.sections["REASON"]));
 		if (r.sections[PRECHECKS_SECTION]) lines.push(sectionBlock(PRECHECKS_SECTION_HEADING, r.sections[PRECHECKS_SECTION]));
 		lines.push("claims UNVERIFIED: verify before acting");
+		return lines.join("\n\n");
+	}
+	if (v === "PRE-CHECKED") {
+		// 2026-11-27 (pre-checks-only close): the stub leads (content survival),
+		// the deterministic pre-check block follows (when it ran), and the
+		// claims marker is the NOT-YET-VERIFIED one (Paul: "same as
+		// not-yet-verified").
+		const stub = (r.stub ?? r.sections["STUB"]) ?? "";
+		if (stub !== "") lines.push(sectionBlock("STUB", stub));
+		if (r.sections[PRECHECKS_SECTION]) lines.push(sectionBlock(PRECHECKS_SECTION_HEADING, r.sections[PRECHECKS_SECTION]));
+		lines.push("claims: verify before acting");
 		return lines.join("\n\n");
 	}
 	// 2026-11-19 (layout decision, Paul): for strong settlements the STUB LEADS

@@ -76,6 +76,7 @@ export const CLOSE_AUDIT_DEFER_REASONS = [
 	"audit-reply-truncated(length)", // 2026-10-04 (F-12 class): budget exhaustion, not a pipe defect
 	"reply-unparseable",
 	"pipeline-crashed", // handler-level unexpected throw (the close stays committed)
+	"precheck-failed", // 2026-11-27: pre-checks-only close (auditDepth=none) with failed pre-checks
 ] as const;
 export type CloseAuditDeferReason = (typeof CLOSE_AUDIT_DEFER_REASONS)[number];
 
@@ -355,21 +356,65 @@ export function childDiagnosticDetail(
 
 /* D8 (2026-10-02): the audit-depth dial + auto trigger (audit-at-close). */
 
-export type AuditDepth = "auto" | "full" | "medium" | "light";
+export type AuditDepth = "auto" | "full" | "medium" | "light" | "none";
 
 /**
- * `SAM_AUDIT_DEPTH` — total: exactly "auto", "full", "medium" or "light";
- * anything else (unset / blank / garbage) ⇒ the "auto" default (fail-safe,
- * same exact-value convention as the delivery dial). "auto" = the band
- * trigger below; "full"/"medium"/"light" force the rung regardless of zone.
- * (MEDIUM AUDIT TIER 2026-10-17, Paul: "medium" added as a dial value.)
+ * `SAM_AUDIT_DEPTH` — total: exactly "auto", "full", "medium", "light" or
+ * "none"; anything else (unset / blank / garbage) ⇒ the "auto" default
+ * (fail-safe, same exact-value convention as the delivery dial). "auto" =
+ * the band trigger below; "full"/"medium"/"light" force the rung regardless
+ * of zone. (MEDIUM AUDIT TIER 2026-10-17, Paul: "medium" added as a dial
+ * value; 2026-11-27: "none" = the pre-checks-only close — no model audit,
+ * the close settles pre-checked.)
  */
 export function auditDepthOf(env: Record<string, string | undefined>): AuditDepth {
 	// v0.0.20: the settings.json dial joins the env dial — env (if set) still
 	// wins temporarily; unset env ⇒ the settings value; unset there ⇒ default.
 	const raw = samEffectiveRaw("SAM_AUDIT_DEPTH", env); // v0.0.21: in-session > env > settings > default
-	if (raw === "full" || raw === "medium" || raw === "light") return raw;
+	if (raw === "full" || raw === "medium" || raw === "light" || raw === "none") return raw;
 	return "auto";
+}
+
+/**
+ * 2026-11-27 (pre-checks-only close): the audit-UPGRADE ALLOWANCE dial
+ * (`SAM_AUDIT_ALLOW_UPGRADE`, onoff, DEFAULT ON). ON = audit requests ABOVE
+ * the configured audit-depth setting are allowed (the model's per-close
+ * depth arg, re-audits — exactly as before this dial). OFF = such requests
+ * are REFUSED (refuse, not clamp — nothing runs above the setting, and the
+ * "no higher settle is possible" information then rides the close RESULT,
+ * not the prompt). Exact-value convention: only "off" is special (the house
+ * onoff discipline — anything else reads ON, incl. unset ⇒ default ON).
+ */
+export function auditUpgradeAllowed(env: Record<string, string | undefined>): boolean {
+	const raw = samEffectiveRaw("SAM_AUDIT_ALLOW_UPGRADE", env);
+	return raw !== "off";
+}
+
+/** The depth CEILING the audit-depth setting allows: the EFFECTIVE setting
+ *  (the in-session `/sam depth` override included — it IS a setting) resolved
+ *  to a concrete rung — none ⇒ none; auto ⇒ the calm-zone level;
+ *  light/medium/full ⇒ itself. An audit request above the ceiling is refused
+ *  while SAM_AUDIT_ALLOW_UPGRADE is off. */
+export function auditCeilingOf(env: Record<string, string | undefined>): "none" | "light" | "medium" | "full" {
+	const mode = auditDepthOf(env);
+	if (mode === "none") return "none";
+	if (mode === "auto") return calmAuditDepthOf(env);
+	return mode;
+}
+
+/** The ordered depth RUNG for the ceiling comparison (none < light < medium
+ *  < full) — the ceiling check is a rung comparison, not a string one. */
+export const DEPTH_RANK: Record<"none" | "light" | "medium" | "full", number> = { none: 0, light: 1, medium: 2, full: 3 };
+
+/** The refusal line for an audit request above the configured ceiling while
+ *  SAM_AUDIT_ALLOW_UPGRADE is off (one line, self-explaining, names the
+ *  lever; nothing was recorded). Wording = pins (house rule). */
+export function auditUpgradeRefusalText(
+	ceiling: "none" | "light" | "medium" | "full",
+	requested: "light" | "medium" | "full",
+): string {
+	const ceilingText = ceiling === "none" ? "no model audit (auditDepth=none)" : `depth '${ceiling}'`;
+	return `close_unit refused (audit upgrade not allowed): requested depth '${requested}' is above the configured audit depth (${ceilingText}) and SAM_AUDIT_ALLOW_UPGRADE is off. Nothing was recorded; call close_unit again without the depth argument to settle at the setting.`;
 }
 
 /**
@@ -429,7 +474,7 @@ export function closeAuditDecision(
 	ladder: Ladder | null,
 	ctx: { getContextUsage?: () => { tokens: number | null } | undefined },
 	env: Record<string, string | undefined> = process.env,
-): { ctxTokens: number | null; zone: Zone; depth: "full" | "medium" | "light"; depthSource: "env" | "zone" } {
+): { ctxTokens: number | null; zone: Zone; depth: "full" | "medium" | "light" | "none"; depthSource: "env" | "zone" } {
 	const ctxTokens = ctx.getContextUsage?.()?.tokens ?? null;
 	const zone = closeAuditZone(ladder, ctxTokens);
 	const depth = autoAuditDepth(env, zone);
@@ -512,21 +557,26 @@ export type ReCloseClass = "re-audit" | "new-unit";
  * MEDIUM = PLAUSIBLE (MEDIUM AUDIT TIER 2026-10-17) — settled, positive-
  * leaning, but upgradeable to a full audit (the model's depth-arg lever).
  * STRONG = VERIFIED / CORRECTIONS — final (reaudit refused, as before).
+ * PRE-CHECKED (2026-11-27, auditDepth=none) = the deterministic settlement —
+ * rung 0, superseded by ANY model settlement (it is the weakest rung; any
+ * re-audit / upgrade lever applies exactly as to WEAK).
  * (My naming — flagged, vetoable.)
  */
-export type SettlementStrength = "STRONG" | "MEDIUM" | "WEAK";
+export type SettlementStrength = "STRONG" | "MEDIUM" | "WEAK" | "PRE-CHECKED";
 
 /**
  * MEDIUM AUDIT TIER (2026-10-17): the ordered RUNG of a settlement verdict
- * (the commit/supersede rule compares rungs, not booleans): 1 = the audit
- * did not verify (WEAK), 2 = PLAUSIBLE (holds up on the quick check),
- * 3 = VERIFIED / CORRECTIONS (thoroughly audited / corrected). A new
- * settlement commits iff it has NO existing settlement for the unit, or its
- * rung is STRICTLY HIGHER (it then supersedes the older one — append-only,
- * latest-per-unit wins at takeover). Same-rung or lower ⇒ skip (no
- * downgrades, no weak-over-weak, strong-idempotence preserved).
+ * (the commit/supersede rule compares rungs, not booleans): 0 = PRE-CHECKED
+ * (2026-11-27, the pre-checks-only settlement — superseded by ANY model
+ * settlement), 1 = the audit did not verify (WEAK), 2 = PLAUSIBLE (holds up
+ * on the quick check), 3 = VERIFIED / CORRECTIONS (thoroughly audited /
+ * corrected). A new settlement commits iff it has NO existing settlement for
+ * the unit, or its rung is STRICTLY HIGHER (it then supersedes the older one
+ * — append-only, latest-per-unit wins at takeover). Same-rung or lower ⇒
+ * skip (no downgrades, no weak-over-weak, strong-idempotence preserved).
  */
-export function settlementRung(verdict: string): 1 | 2 | 3 {
+export function settlementRung(verdict: string): 0 | 1 | 2 | 3 {
+	if (verdict === "PRE-CHECKED") return 0; // 2026-11-27: pre-checks only (auditDepth=none)
 	if (verdict === "NOT-YET-VERIFIED" || verdict === "UNVERIFIED-AUDIT-FAILED" || verdict === "UNAUDITABLE")
 		return 1; // the not-verified classes (UNAUDITABLE = the gate verdict — same treatment as lastSettlementStrengthFor)
 	if (verdict === "PLAUSIBLE") return 2;
@@ -534,8 +584,9 @@ export function settlementRung(verdict: string): 1 | 2 | 3 {
 }
 
 /** The rung of a settled unit (from lastSettlementStrengthFor; undefined when unsettled). */
-export function strengthRung(strength: SettlementStrength | undefined): 1 | 2 | 3 | undefined {
+export function strengthRung(strength: SettlementStrength | undefined): 0 | 1 | 2 | 3 | undefined {
 	if (strength === undefined) return undefined;
+	if (strength === "PRE-CHECKED") return 0;
 	if (strength === "WEAK") return 1;
 	if (strength === "MEDIUM") return 2;
 	return 3;
@@ -562,7 +613,10 @@ export function canSupersede(existingStrength: SettlementStrength | undefined, n
 export function classifyReClose(view: ReCloseView, newStub: string): ReCloseClass {
 	if (view.lastCloseUnitId === null) return "new-unit";
 	if (view.lastCloseSettled) {
-		const upgradeable = view.lastSettlementStrength === "WEAK" || view.lastSettlementStrength === "MEDIUM";
+		const upgradeable =
+			view.lastSettlementStrength === "WEAK" ||
+			view.lastSettlementStrength === "MEDIUM" ||
+			view.lastSettlementStrength === "PRE-CHECKED"; // 2026-11-27: the pre-checked settlement is upgradeable (rung 0)
 		if (upgradeable && newStub.trim() === view.lastCloseStub.trim()) return "re-audit"; // upgrade (D9 / medium tier)
 		return "new-unit";
 	}
@@ -586,7 +640,11 @@ export function classifyReClose(view: ReCloseView, newStub: string): ReCloseClas
 export function classifyReCloseStubless(view: ReCloseView): ReCloseClass {
 	if (view.lastCloseUnitId === null) return "new-unit";
 	if (view.lastCloseSettled) {
-		return view.lastSettlementStrength === "WEAK" || view.lastSettlementStrength === "MEDIUM" ? "re-audit" : "new-unit";
+		return view.lastSettlementStrength === "WEAK" ||
+		view.lastSettlementStrength === "MEDIUM" ||
+		view.lastSettlementStrength === "PRE-CHECKED"
+		? "re-audit"
+		: "new-unit";
 	}
 	return "re-audit";
 }
@@ -611,7 +669,14 @@ export type CloseAuditLine =
 	// carry "verify before acting"; the retry affordance (D5) stays named.
 	// v0.0.14: `overrideHint` — the "(depth override: X)" visual mark (request A,
 	// Paul) when the model set an explicit depth on this close.
-	| { unitId: number; form: "unverifiedAuditFailed"; reason: CloseAuditDeferReason; why: string; stubLines: number; stubChars: number; overrideHint?: string };
+	| { unitId: number; form: "unverifiedAuditFailed"; reason: CloseAuditDeferReason; why: string; stubLines: number; stubChars: number; overrideHint?: string }
+	// 2026-11-27 (pre-checks-only close, auditDepth=none): the deterministic
+	// settlement — NO model audit ran; the stub + pre-check block are committed
+	// as PRE-CHECKED (rung 0). `checksFailed` > 0 would instead settle
+	// UNVERIFIED (the unverifiedAuditFailed form, reason "precheck-failed").
+	// `noHigherSettle` = SAM_AUDIT_ALLOW_UPGRADE is off (the "no higher settle
+	// is possible" sentence replaces the upgrade affordance).
+	| { unitId: number; form: "preChecked"; retrievalId: string; checksPassed: number; checksFailed: number; noHigherSettle: boolean; stubLines: number; stubChars: number; overrideHint?: string };
 
 /** The stub's line count (Paul, 2026-10-05: "how many lines are written to
  *  close_unit, similar to the write tool" — the write tool reports "(N lines)"
@@ -638,8 +703,11 @@ export function stubCharCount(stub: string | null | undefined): number {
  * by the pipeline). Structural decision type: the full CloseAuditDecision
  * lives in index.ts (the pure module never imports the extension).
  */
+/** Callers must not emit this line for depth "none" (no model audit runs —
+ *  the line would be a lie); the type is widened so a CloseAuditDecision
+ *  stays passable without a cast. */
 export function auditProgressLine(
-	decision: { depth: "light" | "medium" | "full"; depthSource: string },
+	decision: { depth: "light" | "medium" | "full" | "none"; depthSource: string },
 	stub: string,
 	childToolCalls?: number,
 ): string {
@@ -680,6 +748,23 @@ export function closeAuditResultLine(l: CloseAuditLine): string {
 		}
 		case "unverifiedAuditFailed":
 			return `Unit ${l.unitId} closed${hint} — audit UNVERIFIED (audit-failed: ${l.why}; ${l.reason}). The close and its summary are committed — the summary is UNVERIFIED: verify its claims before acting. To re-audit, call close_unit again with the same stub — depth: 'full' (thorough), 'medium' (quick check), or 'light' (settle cheaply) (or run /sam reaudit ${l.unitId}). — stub: ${l.stubLines} line${l.stubLines === 1 ? "" : "s"} · ${l.stubChars} chars`;
+		case "preChecked": {
+			// 2026-11-27: the pre-checks-only close (auditDepth=none) — the
+			// deterministic settlement committed as PRE-CHECKED (rung 0; any
+			// model settlement supersedes it). The upgrade affordance is named
+			// unless SAM_AUDIT_ALLOW_UPGRADE is off — then the "no higher settle
+			// is possible" sentence stands in its place (Paul's settled design:
+			// the information rides the close RESULT, never the prompt).
+			const checks = l.checksFailed > 0
+				? `pre-checks ${l.checksPassed}/${l.checksPassed + l.checksFailed} passed`
+				: l.checksPassed > 0
+					? `pre-checks ${l.checksPassed}/${l.checksPassed} passed`
+					: "no pre-checks ran";
+			const tail = l.noHigherSettle
+				? `No higher settle is possible while SAM_AUDIT_ALLOW_UPGRADE is off — lift the setting to re-audit unit ${l.unitId}.`
+				: `To upgrade, call close_unit again with the same stub and depth: 'light' (delivery check), 'medium' (quick check) or 'full' (thorough) (or run /sam reaudit ${l.unitId}).`;
+			return `Unit ${l.unitId} closed${hint} — pre-checked (no model audit, auditDepth=none): ${checks} (${l.retrievalId}). ${tail} — stub: ${l.stubLines} line${l.stubLines === 1 ? "" : "s"} · ${l.stubChars} chars`;
+		}
 	}
 }
 
@@ -896,8 +981,9 @@ export function isAuditInstructionEntry(e: LooseEntry): boolean {
  * STRONG = VERIFIED / CORRECTIONS; MEDIUM = PLAUSIBLE (medium tier,
  * 2026-10-17 — settled, upgradeable to a full audit); WEAK =
  * NOT-YET-VERIFIED / UNVERIFIED-AUDIT-FAILED (the D8/D9 settlement classes —
- * everything the audit did not verify). Undefined when the unit has no
- * settlement record.
+ * everything the audit did not verify); PRE-CHECKED (2026-11-27, the
+ * pre-checks-only settlement — rung 0, superseded by any model settlement).
+ * Undefined when the unit has no settlement record.
  */
 export function lastSettlementStrengthFor(
 	entries: readonly LooseEntry[],
@@ -906,6 +992,7 @@ export function lastSettlementStrengthFor(
 	for (let i = entries.length - 1; i >= 0; i--) {
 		if (!isSamCustomEntry(entries[i] as LooseEntry, "settlement", unitId)) continue;
 		const v = (entries[i].data as { verdict?: unknown } | undefined)?.verdict;
+		if (v === "PRE-CHECKED") return "PRE-CHECKED";
 		if (v === "NOT-YET-VERIFIED" || v === "UNVERIFIED-AUDIT-FAILED") return "WEAK";
 		if (v === "PLAUSIBLE") return "MEDIUM";
 		if (v === "VERIFIED" || v === "CORRECTIONS") return "STRONG";

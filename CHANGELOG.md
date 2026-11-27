@@ -3,6 +3,12 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.52 — 2026-11-27
+
+- feature: the pre-checks-only close — `auditDepth` gains a settings-only value `none` (env var `SAM_AUDIT_DEPTH` / settings / `/sam depth`; deliberately not a per-close `depth` argument — the tool surface stays byte-stable): the close skips the model audit entirely and settles deterministically — the pre-checks are forced (the `prechecks` dial is bypassed for this depth) and decide the verdict: a new committed class `PRE-CHECKED` (rung 0, below NOT-YET-VERIFIED; superseded by any model settlement; claims stand "verify before acting") when they pass, `UNVERIFIED (audit-failed)` (reason `precheck-failed`) when a claim is refuted or a check hard-errors
+- feature: the `allowUpgrade` dial (`SAM_AUDIT_ALLOW_UPGRADE`, on/off, default on) — with it off, an audit request ABOVE the effective setting's ceiling (`none`→`none`, `auto`→`calmAuditDepth`, else the value itself; the in-session `/sam depth` switch included) is refused with a self-explaining message instead of being clamped: an explicit per-close `depth`, a re-close, or `/sam reaudit` leaves nothing recorded (the close retry without the `depth` argument settles at the setting); a depth at or below the ceiling always passes; the "no higher settle is possible" information rides the close's RESULT, never the prompt
+- surface: `/sam depth` menu + the settings TUI gain `none` / `allowUpgrade` (17 dials); a `PRE-CHECKED` settlement renders `## uN — PRE-CHECKED (pre-checks only) · <id>` with the stub and pre-checks sections
+
 ## v0.0.51 — 2026-11-25
 
 - feature: the auditor role preamble in every audit instruction (full / branch / medium / light) — WISHLIST HIGH "improve clarity for role of model in an audit session": the child on the fork is told up front that it is a separate side-branch session created for this one audit, that the conversation above is evidence about the unit, not its task, and that it must do no other work (no reports to the user, no replies to earlier messages) and stop after the verdict — targeting the measured narrative-reply audit failures (unit 33: the child doubted it was a fork; unit 101: the child wrote a report to the user instead of the verdict line — dev repo 2026-10-19 samples)

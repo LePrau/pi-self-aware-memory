@@ -633,7 +633,7 @@ export const FOLD_NUDGE_HINT = (unit: number): string =>
 
 export function nudgeText(
 	trigger: NudgeTrigger,
-	facts: { contextPercent?: number | null; auditDepth?: "light" | "medium" | "full" } = {},
+	facts: { contextPercent?: number | null; auditDepth?: "light" | "medium" | "full" | "none" } = {},
 ): string {
 	const p = facts.contextPercent;
 	const pct = typeof p === "number" && Number.isFinite(p) ? `${Math.round(p)}%` : "an unknown share";
@@ -646,10 +646,15 @@ export function nudgeText(
 	// the fold offer rides the close_unit tool result (foldOfferForClose):
 	// offering a fold while unclosed work waits invites folding over the
 	// unclosed tail (the measured 2026-11-20 hazard).
+	// 2026-11-27 (pre-checks-only close): "none" gets its own sentence (no
+	// model audit will be called) — the generic "a X audit will be called"
+	// would be wrong for it.
 	const depthNote =
-		facts.auditDepth !== undefined
-			? ` If you do not explicitly require any other depth, a ${facts.auditDepth} audit will be called.`
-			: "";
+		facts.auditDepth === "none"
+			? " No model audit will be called (auditDepth=none — the close settles pre-checked)."
+			: facts.auditDepth !== undefined
+				? ` If you do not explicitly require any other depth, a ${facts.auditDepth} audit will be called.`
+				: "";
 	if (trigger === "band") {
 		return (
 			NUDGE_MARKER +
