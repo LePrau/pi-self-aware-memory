@@ -514,7 +514,7 @@ export function auditTimeoutMs(env: Record<string, string | undefined>, fallback
  * nudge timer matches the kill.
  */
 export function auditTimeoutMsForDepth(
-	depth: "light" | "medium" | "full",
+	depth: "light" | "medium" | "full" | "none",
 	env: Record<string, string | undefined>,
 ): number {
 	const shared = auditTimeoutMs(env);
@@ -658,7 +658,7 @@ export type CloseAuditLine =
 	// v0.0.11 (2026-10-17): `depth` — NYV is now reachable at every depth (full's
 	// honest weakest rung, Paul), and the retry affordance names the right lever
 	// per depth (an "upgrade to medium" is not an upgrade from full).
-	| { unitId: number; form: "notYetVerified"; note: string; depth: "light" | "medium" | "full"; retrievalId: string; stubLines: number; stubChars: number; overrideHint?: string }
+	| { unitId: number; form: "notYetVerified"; note: string; depth: "light" | "medium" | "full" | "none"; retrievalId: string; stubLines: number; stubChars: number; overrideHint?: string }
 	// MEDIUM AUDIT TIER (2026-10-17): the PLAUSIBLE rung — nothing in the
 	// session contradicts the stub; cheaply checkable claims are verified,
 	// the rest stand plausibility-level (per-fact `plausible:` markers in the

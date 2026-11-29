@@ -48,7 +48,7 @@ export interface SamCloseRecord {
 	 *  in-ledger: the battery grades from this decision, not a re-derived zone).
 	 *  Absent on pre-2026-10-03 records (old banks keep re-derivation).
 	 *  2026-10-17: + "medium" (the routine close rung). */
-	depth?: "full" | "medium" | "light";
+	depth?: "full" | "medium" | "light" | "none"; // 2026-11-29: + none (pre-checks-only close)
 	/** the zone the depth decision was made in (fresh zone at close time) */
 	depthZone?: "calm" | "watch" | "action";
 	/** the exact context tokens the decision used (pi getContextUsage().tokens;
