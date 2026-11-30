@@ -26,6 +26,7 @@
 import { AUDIT_INSTRUCTION_PREFIX, AUTO_STUB_PREFIX } from "./protocol.ts";
 import { closeAuditZone, type Ladder, type Zone } from "./governor.ts";
 import { samEffectiveRaw } from "./settings.ts"; // v0.0.20/21: the settings dial layer (cycle is call-time-only)
+import { precheckCaveat } from "./precheck-run.ts"; // 2026-11-30: the none-class summary closing statement
 
 /* ── deferred reasons (the fail-open matrix, v4-plan §3/§8) ─────────────── */
 
@@ -76,7 +77,7 @@ export const CLOSE_AUDIT_DEFER_REASONS = [
 	"audit-reply-truncated(length)", // 2026-10-04 (F-12 class): budget exhaustion, not a pipe defect
 	"reply-unparseable",
 	"pipeline-crashed", // handler-level unexpected throw (the close stays committed)
-	"precheck-failed", // 2026-11-27: pre-checks-only close (auditDepth=none) with failed pre-checks
+	"precheck-failed", // 2026-11-27; 2026-11-30 (none-class rework): the none close settled UNVERIFIED because the pre-checks themselves produced no output (they did not run)
 ] as const;
 export type CloseAuditDeferReason = (typeof CLOSE_AUDIT_DEFER_REASONS)[number];
 
@@ -670,13 +671,20 @@ export type CloseAuditLine =
 	// v0.0.14: `overrideHint` — the "(depth override: X)" visual mark (request A,
 	// Paul) when the model set an explicit depth on this close.
 	| { unitId: number; form: "unverifiedAuditFailed"; reason: CloseAuditDeferReason; why: string; stubLines: number; stubChars: number; overrideHint?: string }
-	// 2026-11-27 (pre-checks-only close, auditDepth=none): the deterministic
-	// settlement — NO model audit ran; the stub + pre-check block are committed
-	// as PRE-CHECKED (rung 0). `checksFailed` > 0 would instead settle
-	// UNVERIFIED (the unverifiedAuditFailed form, reason "precheck-failed").
-	// `noHigherSettle` = SAM_AUDIT_ALLOW_UPGRADE is off (the "no higher settle
-	// is possible" sentence replaces the upgrade affordance).
-	| { unitId: number; form: "preChecked"; retrievalId: string; checksPassed: number; checksFailed: number; noHigherSettle: boolean; stubLines: number; stubChars: number; overrideHint?: string };
+	// 2026-11-27 (pre-checks-only close, auditDepth=none); 2026-11-30 (none-
+	// class verdict rework, Paul): the deterministic settlement — NO model audit
+	// ran; the stub + pre-check summary are committed as PRE-CHECKED (rung 0).
+	// A run that produced output settles PRE-CHECKED regardless of how many
+	// references resolved — `found` / `notFound` are informational (unresolvable
+	// refs, refs into other repos, and false-positives are normal, not red
+	// flags); a run that FAILED and produced no output settles UNVERIFIED
+	// instead (the unverifiedAuditFailed form, reason "precheck-failed"). A
+	// "verified" verdict never comes out of a none close (the pre-check cannot
+	// verify claim semantics — a found file may be the refutation of a "file X
+	// was deleted" claim). `noHigherSettle` = SAM_AUDIT_ALLOW_UPGRADE is off
+	// (the "no higher settle is possible" sentence replaces the upgrade
+	// affordance).
+	| { unitId: number; form: "preChecked"; retrievalId: string; found: number; notFound: number; noHigherSettle: boolean; stubLines: number; stubChars: number; overrideHint?: string };
 
 /** The stub's line count (Paul, 2026-10-05: "how many lines are written to
  *  close_unit, similar to the write tool" — the write tool reports "(N lines)"
@@ -755,11 +763,15 @@ export function closeAuditResultLine(l: CloseAuditLine): string {
 			// unless SAM_AUDIT_ALLOW_UPGRADE is off — then the "no higher settle
 			// is possible" sentence stands in its place (Paul's settled design:
 			// the information rides the close RESULT, never the prompt).
-			const checks = l.checksFailed > 0
-				? `pre-checks ${l.checksPassed}/${l.checksPassed + l.checksFailed} passed`
-				: l.checksPassed > 0
-					? `pre-checks ${l.checksPassed}/${l.checksPassed} passed`
-					: "no pre-checks ran";
+			// 2026-11-30 (none-class rework, Paul): the wording states the found
+			// references, that no other files/commits could cheaply be found, and
+			// the undetected / false-positive / existence-only caveat — not how
+			// many checks "passed" (refuted claims are normal, not failures).
+			const checks = l.found > 0
+				? l.notFound > 0
+					? `pre-checks: ${l.found} reference(s) found, ${l.notFound} not found cheaply; ${precheckCaveat(true)}`
+					: `pre-checks: ${l.found} reference(s) found; ${precheckCaveat(true)}`
+				: precheckCaveat(false);
 			const tail = l.noHigherSettle
 				? `No higher settle is possible while SAM_AUDIT_ALLOW_UPGRADE is off — lift the setting to re-audit unit ${l.unitId}.`
 				: `To upgrade, call close_unit again with the same stub and depth: 'light' (delivery check), 'medium' (quick check) or 'full' (thorough) (or run /sam reaudit ${l.unitId}).`;

@@ -22,6 +22,8 @@ import {
 	_resetPrecheckBreakerForTests,
 	plainToRawEntries,
 	runClosePrechecks,
+	precheckCaveat,
+	renderPrecheckSummary,
 } from "../src/precheck-run.ts";
 import type { Runner, RunResult } from "../src/precheck-executor.ts";
 import type { PlainEntry } from "../src/projection.ts";
@@ -154,4 +156,34 @@ test("runClosePrechecks: an all-hard-error run tallies hardErrors === commands (
 	assert.equal(result.hardErrors, result.commands);
 	assert.equal(result.positives.reposUsed.length, 0);
 	assert.equal(result.positives.commitsFound.length, 0);
+});
+
+/* ── 2026-11-30 (none-class verdict rework): the settlement summary ────── */
+
+test("precheckCaveat: the closing statement, both wordings (pin)", () => {
+	assert.equal(
+		precheckCaveat(true),
+		"no other files or commits could cheaply be found — filename-like strings in the stub may have gone undetected, or be false-positives (not actual files/commits); existence checks only (no semantic verification)",
+	);
+	assert.equal(
+		precheckCaveat(false),
+		"no files or commits could cheaply be found — filename-like strings in the stub may have gone undetected, or be false-positives (not actual files/commits); existence checks only (no semantic verification)",
+	);
+});
+
+test("renderPrecheckSummary: positives + the closing statement (2026-11-30)", () => {
+	const withPositives = renderPrecheckSummary({
+		reposUsed: [REPO],
+		commitsFound: [{ hash: "a1b2c3d", repo: REPO }],
+		filesFound: [{ claim: "src/a.ts", paths: [`${REPO}/src/a.ts`] }],
+	});
+	assert.deepEqual(withPositives.split("\n"), [
+		`git repos used: ${REPO}`,
+		`commit a1b2c3d exists in repo ${REPO}`,
+		`file src/a.ts exists in ${REPO}/src/a.ts`,
+		precheckCaveat(true),
+	]);
+	// nothing found — the section is still non-empty (the statement stands alone)
+	const empty = renderPrecheckSummary({ reposUsed: [], commitsFound: [], filesFound: [] });
+	assert.equal(empty, precheckCaveat(false));
 });

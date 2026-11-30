@@ -3,6 +3,11 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.53 — 2026-11-30
+
+- change: the none-class close verdict rework (per the 2026-11-30 spec) — the `none` close settles `PRE-CHECKED` whenever the (forced) pre-check run produced output, regardless of how many references resolved: unresolvable filename-like strings, out-of-scope references and false-positives are normal, not a red flag; `UNVERIFIED (audit-failed)` (reason `precheck-failed`) only when the run itself failed and produced no output (breaker, no execute tool, runner crash); `VERIFIED` was never reachable from a `none` close (unchanged)
+- surface: the none close's settlement section and result line now carry the summary spec — the found files/commits, then the closing statement "no other files or commits could cheaply be found — filename-like strings in the stub may have gone undetected, or be false-positives (not actual files/commits); existence checks only (no semantic verification)" ("no files or commits could cheaply be found — …" when nothing resolved); the result line counts `found` / `notFound` (was: passed/failed checks); the close record's pre-checks are forced at this depth and reused by the settlement (no second run)
+
 ## v0.0.52 — 2026-11-27
 
 - feature: the pre-checks-only close — `auditDepth` gains a settings-only value `none` (env var `SAM_AUDIT_DEPTH` / settings / `/sam depth`; deliberately not a per-close `depth` argument — the tool surface stays byte-stable): the close skips the model audit entirely and settles deterministically — the pre-checks are forced (the `prechecks` dial is bypassed for this depth) and decide the verdict: a new committed class `PRE-CHECKED` (rung 0, below NOT-YET-VERIFIED; superseded by any model settlement; claims stand "verify before acting") when they pass, `UNVERIFIED (audit-failed)` (reason `precheck-failed`) when a claim is refuted or a check hard-errors

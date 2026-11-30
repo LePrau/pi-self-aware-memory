@@ -94,6 +94,36 @@ export function renderPrecheckPositives(positives: PrecheckPositives): string {
 	return lines.join("\n");
 }
 
+/**
+ * 2026-11-30 (none-class verdict rework, Paul): the closing statement of the
+ * none-class pre-check summary. The cheap pre-check resolves only a few
+ * references — everything else in the stub may be filename-like strings that
+ * went undetected, or false-positives (not actual files/commits); even the
+ * resolved references are existence-only (no semantic / relationship
+ * verification). `foundAny` selects the "no other …" wording (something was
+ * found) from the "no files or commits …" wording (nothing was found).
+ */
+export function precheckCaveat(foundAny: boolean): string {
+	const head = foundAny
+		? "no other files or commits could cheaply be found"
+		: "no files or commits could cheaply be found";
+	return `${head} — filename-like strings in the stub may have gone undetected, or be false-positives (not actual files/commits); existence checks only (no semantic verification)`;
+}
+
+/** 2026-11-30: the none-class settlement summary — the positives block plus
+ *  the closing statement. ALWAYS non-empty (the closing statement stands
+ *  alone when nothing was found — the section is never omitted for a none
+ *  close). */
+export function renderPrecheckSummary(positives: PrecheckPositives): string {
+	const lines: string[] = [];
+	if (positives.reposUsed.length > 0) lines.push(`git repos used: ${positives.reposUsed.join(", ")}`);
+	for (const c of positives.commitsFound) lines.push(`commit ${c.hash} exists in repo ${c.repo}`);
+	for (const f of positives.filesFound) lines.push(`file ${f.claim} exists in ${f.paths.join(" and ")}`);
+	const foundAny = positives.reposUsed.length > 0 || positives.commitsFound.length > 0 || positives.filesFound.length > 0;
+	lines.push(precheckCaveat(foundAny));
+	return lines.join("\n");
+}
+
 export function plainToRawEntries(entries: PlainEntry[]): RawEntry[] {
 	return entries.map((e) => {
 		if (e.kind === "message") {

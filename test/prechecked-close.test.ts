@@ -109,54 +109,54 @@ test("settlementBlock: the PRE-CHECKED heading + sections (pin)", () => {
 
 // ── the close RESULT line ──────────────────────────────────────────────
 
-test("closeAuditResultLine: the preChecked form, upgrade affordance (pin)", () => {
+test("closeAuditResultLine: the preChecked form, upgrade affordance (pin; 2026-11-30 rework wording)", () => {
 	const line = closeAuditResultLine({
 		unitId: 11,
 		form: "preChecked",
 		retrievalId: "abcdef123456",
-		checksPassed: 3,
-		checksFailed: 0,
+		found: 3,
+		notFound: 0,
 		noHigherSettle: false,
 		stubLines: 2,
 		stubChars: 55,
 	});
 	assert.equal(
 		line,
-		"Unit 11 closed — pre-checked (no model audit, auditDepth=none): pre-checks 3/3 passed (abcdef123456). To upgrade, call close_unit again with the same stub and depth: 'light' (delivery check), 'medium' (quick check) or 'full' (thorough) (or run /sam reaudit 11). — stub: 2 lines · 55 chars",
+		"Unit 11 closed — pre-checked (no model audit, auditDepth=none): pre-checks: 3 reference(s) found; no other files or commits could cheaply be found — filename-like strings in the stub may have gone undetected, or be false-positives (not actual files/commits); existence checks only (no semantic verification) (abcdef123456). To upgrade, call close_unit again with the same stub and depth: 'light' (delivery check), 'medium' (quick check) or 'full' (thorough) (or run /sam reaudit 11). — stub: 2 lines · 55 chars",
 	);
 });
 
-test("closeAuditResultLine: preChecked with failed checks + no-higher-settle tail (pin)", () => {
+test("closeAuditResultLine: preChecked with not-found refs + no-higher-settle tail (pin; 2026-11-30 rework wording)", () => {
 	const line = closeAuditResultLine({
 		unitId: 12,
 		form: "preChecked",
 		retrievalId: "abcdef123456",
-		checksPassed: 1,
-		checksFailed: 2,
+		found: 1,
+		notFound: 2,
 		noHigherSettle: true,
 		stubLines: 1,
 		stubChars: 30,
 	});
 	assert.equal(
 		line,
-		"Unit 12 closed — pre-checked (no model audit, auditDepth=none): pre-checks 1/3 passed (abcdef123456). No higher settle is possible while SAM_AUDIT_ALLOW_UPGRADE is off — lift the setting to re-audit unit 12. — stub: 1 line · 30 chars",
+		"Unit 12 closed — pre-checked (no model audit, auditDepth=none): pre-checks: 1 reference(s) found, 2 not found cheaply; no other files or commits could cheaply be found — filename-like strings in the stub may have gone undetected, or be false-positives (not actual files/commits); existence checks only (no semantic verification) (abcdef123456). No higher settle is possible while SAM_AUDIT_ALLOW_UPGRADE is off — lift the setting to re-audit unit 12. — stub: 1 line · 30 chars",
 	);
 });
 
-test("closeAuditResultLine: preChecked when no pre-checks ran (degraded) (pin)", () => {
+test("closeAuditResultLine: preChecked when nothing was found (pin; 2026-11-30 — a no-output run is the UNVERIFIED form, not preChecked)", () => {
 	const line = closeAuditResultLine({
 		unitId: 13,
 		form: "preChecked",
 		retrievalId: "abcdef123456",
-		checksPassed: 0,
-		checksFailed: 0,
+		found: 0,
+		notFound: 4,
 		noHigherSettle: false,
 		stubLines: 1,
 		stubChars: 10,
 	});
 	assert.equal(
 		line,
-		"Unit 13 closed — pre-checked (no model audit, auditDepth=none): no pre-checks ran (abcdef123456). To upgrade, call close_unit again with the same stub and depth: 'light' (delivery check), 'medium' (quick check) or 'full' (thorough) (or run /sam reaudit 13). — stub: 1 line · 10 chars",
+		"Unit 13 closed — pre-checked (no model audit, auditDepth=none): no files or commits could cheaply be found — filename-like strings in the stub may have gone undetected, or be false-positives (not actual files/commits); existence checks only (no semantic verification) (abcdef123456). To upgrade, call close_unit again with the same stub and depth: 'light' (delivery check), 'medium' (quick check) or 'full' (thorough) (or run /sam reaudit 13). — stub: 1 line · 10 chars",
 	);
 });
 

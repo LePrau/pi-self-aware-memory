@@ -349,6 +349,7 @@ import {
 	tripPrecheckBreaker,
 	runClosePrechecks,
 	renderPrecheckPositives, // 2026-11-18 (Phase D — summary carry): the settlement summary's positives block
+	renderPrecheckSummary, // 2026-11-30 (none-class rework): the none-class settlement summary (positives + closing statement)
 } from "../../src/precheck-run.ts";
 import type { Runner } from "../../src/precheck-executor.ts";
 import {
@@ -4156,23 +4157,27 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 	}
 
 	/**
-	 * 2026-11-27 (pre-checks-only close, auditDepth=none): the DETERMINISTIC
-	 * settlement — NO model audit child. The pre-checks are FORCED (the
-	 * SAM_PRECHECKS dial is bypassed for this depth — Paul: the none close
-	 * "always does the cheap precheck"; the circuit breaker and the
-	 * ctx.executeTool feature-detect still degrade — a missing run settles
-	 * without the block, the close never blocks on pre-checks). The run
-	 * decides the class: negatives > 0 or hardErrors > 0 ⇒ UNVERIFIED
-	 * (audit-failed-style settlement, reason "precheck-failed" — refuted
-	 * claims never pass silently); otherwise PRE-CHECKED (rung 0 — superseded
-	 * by ANY model settlement; the claims stand "verify before acting", same
-	 * as NOT-YET-VERIFIED). The commit guard mirrors commitCloseAuditItem /
-	 * commitWeakAudit (an existing settlement at or above the new rung stands
-	 * — no downgrades, no same-rung re-settle; a fork placeholder is
-	 * superseded by any settlement), and the in-memory update mirrors the
-	 * same helpers (resolved + close-audit basis). Never throws — the close
-	 * record is already durable, a failed settle is a loud operator line
-	 * (the close stays effective, F1).
+	 * 2026-11-27 (pre-checks-only close, auditDepth=none); 2026-11-30 (none-
+	 * class verdict rework, Paul): the DETERMINISTIC settlement — NO model
+	 * audit child. The pre-checks are FORCED (the SAM_PRECHECKS dial is
+	 * bypassed for this depth — Paul: the none close "always does the cheap
+	 * precheck"; the circuit breaker, the ctx.executeTool feature-detect, and
+	 * a runner crash still degrade to "no output"). The run decides the
+	 * class: a run that PRODUCED OUTPUT ⇒ PRE-CHECKED (rung 0 — superseded by
+	 * ANY model settlement; the claims stand "verify before acting", same as
+	 * NOT-YET-VERIFIED) regardless of how many references resolved —
+	 * unresolvable refs, refs into other repos, and false-positives are
+	 * normal, not red flags; a run that FAILED and produced no output ⇒
+	 * UNVERIFIED (audit-failed-style settlement, reason "precheck-failed").
+	 * A "verified" verdict NEVER comes out of a none close (the pre-checks
+	 * cannot verify claim semantics — a found file may be the refutation of a
+	 * "file X was deleted" claim). The commit guard mirrors
+	 * commitCloseAuditItem / commitWeakAudit (an existing settlement at or
+	 * above the new rung stands — no downgrades, no same-rung re-settle; a
+	 * fork placeholder is superseded by any settlement), and the in-memory
+	 * update mirrors the same helpers (resolved + close-audit basis). Never
+	 * throws — the close record is already durable, a failed settle is a loud
+	 * operator line (the close stays effective, F1).
 	 */
 	async function settlePrecheckedClose(
 		pi: ExtensionAPI,
@@ -4182,18 +4187,25 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 		span: CloseAuditUnit["span"],
 		decision: CloseAuditDecision,
 		signal: AbortSignal | undefined,
+		existingPre?: SamPrecheckRecord, // 2026-11-30: the fresh-close paths pass the close record's own (already forced) pre-check result — no second run
 	): Promise<{ ok: boolean; line: CloseAuditLine; skipped: boolean }> {
 		const noHigherSettle = !auditUpgradeAllowed(process.env);
 		const lines = stubLineCount(stub);
 		const chars = stubCharCount(stub);
 		const hint = depthOverrideHint(decision) || undefined;
-		// Forced run (dial bypassed; breaker + executeTool degrade to undefined).
-		const pre = await runPrechecksAtClose(pi, ctx, signal, stub);
-		const failed = pre !== undefined && (pre.negatives > 0 || pre.hardErrors > 0);
+		// Forced run (dial bypassed; breaker / executeTool / runner crash
+		// degrade to undefined = no output). Re-closes / re-audits run fresh
+		// (no existingPre — the stub may be the resolved one).
+		const pre = existingPre !== undefined ? existingPre : await runPrechecksAtClose(pi, ctx, signal, stub, true);
+		// 2026-11-30 (Paul): a run that produced output ⇒ PRE-CHECKED
+		// regardless of how many references resolved (unresolvable refs,
+		// other-repo refs, false-positives are normal); UNVERIFIED only when
+		// the pre-checks themselves failed and produced no output.
+		const failed = pre === undefined;
 		const newClass: "PRE-CHECKED" | "UNVERIFIED-AUDIT-FAILED" = failed ? "UNVERIFIED-AUDIT-FAILED" : "PRE-CHECKED";
-		const passed = pre !== undefined ? pre.positives.reposUsed.length + pre.positives.commitsFound.length + pre.positives.filesFound.length : 0;
-		const failedCount = pre !== undefined ? pre.negatives + pre.hardErrors : 0;
-		const preCheckedLine: CloseAuditLine = { unitId, form: "preChecked", retrievalId: precheckedRetrievalIdOf(unitId, stub), checksPassed: passed, checksFailed: failedCount, noHigherSettle, stubLines: lines, stubChars: chars, overrideHint: hint };
+		const found = pre !== undefined ? pre.positives.reposUsed.length + pre.positives.commitsFound.length + pre.positives.filesFound.length : 0;
+		const notFound = pre !== undefined ? pre.negatives : 0; // informational only — no longer a failure signal
+		const preCheckedLine: CloseAuditLine = { unitId, form: "preChecked", retrievalId: precheckedRetrievalIdOf(unitId, stub), found, notFound, noHigherSettle, stubLines: lines, stubChars: chars, overrideHint: hint };
 		const branch = currentBranch(ctx);
 		const latest = latestSettlementFor(branch, unitId);
 		const placeholder = latest?.auditPending === true;
@@ -4213,39 +4225,39 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				// settlement).
 				const placeholderId = latest.retrievalId;
 				if (failed) {
-					const failedWhy = pre !== undefined ? `the pre-checks failed (refuted claims: ${pre.negatives}, hard errors: ${pre.hardErrors}) — no model audit (auditDepth=none)` : "the pre-checks failed — no model audit (auditDepth=none)";
-					const record = weakSettlementRecord(unitId, stub, [], `audit-failed: precheck-failed — ${failedWhy}`, undefined, pre !== undefined ? pre.block : closePrechecksSection(unitId));
+					const failedWhy = "the pre-checks produced no output (they did not run) — no model audit (auditDepth=none)";
+					const record = weakSettlementRecord(unitId, stub, [], `audit-failed: precheck-failed — ${failedWhy}`, undefined, closePrechecksSection(unitId));
 					record.supersedes = placeholderId;
 					commitPrecheckedTerminal(pi, unitId, span, newClass, true);
 					pi.appendEntry(SAM_LEDGER_CUSTOM_TYPE, record);
 					updatePrecheckedUnitInMemory(unitId, newClass);
-					emit(ctx, `sam: unit ${unitId} settled as UNVERIFIED (audit-failed: precheck-failed) — the pre-checks refuted the stub; no model audit (auditDepth=none)`);
+					emit(ctx, `sam: unit ${unitId} settled as UNVERIFIED (audit-failed: precheck-failed) — the pre-checks produced no output; no model audit (auditDepth=none)`);
 					return { ok: false, line: { unitId, form: "unverifiedAuditFailed", reason: "precheck-failed", why: failedWhy, stubLines: lines, stubChars: chars, overrideHint: hint }, skipped: false };
 				}
-				const record = precheckedSettlementRecord(unitId, stub, pre !== undefined ? pre.block : undefined, Date.now());
+				const record = precheckedSettlementRecord(unitId, stub, pre !== undefined ? renderPrecheckSummary(pre.positives) : undefined, Date.now());
 				record.supersedes = placeholderId;
 				commitPrecheckedTerminal(pi, unitId, span, newClass, false);
 				pi.appendEntry(SAM_LEDGER_CUSTOM_TYPE, record);
 				updatePrecheckedUnitInMemory(unitId, newClass);
-				emit(ctx, `sam: unit ${unitId} settled as PRE-CHECKED (no model audit — auditDepth=none): pre-checks ${passed}/${passed + failedCount} passed (${record.retrievalId})`);
+				emit(ctx, `sam: unit ${unitId} settled as PRE-CHECKED (no model audit — auditDepth=none): pre-checks found ${found} reference(s), ${notFound} not found cheaply (${record.retrievalId})`);
 				return { ok: true, line: { ...preCheckedLine, retrievalId: record.retrievalId }, skipped: false };
 			}
 			if (failed) {
-				const failedWhy = pre !== undefined ? `the pre-checks failed (refuted claims: ${pre.negatives}, hard errors: ${pre.hardErrors}) — no model audit (auditDepth=none)` : "the pre-checks failed — no model audit (auditDepth=none)";
-				const record = weakSettlementRecord(unitId, stub, [], `audit-failed: precheck-failed — ${failedWhy}`, undefined, pre !== undefined ? pre.block : closePrechecksSection(unitId));
+				const failedWhy = "the pre-checks produced no output (they did not run) — no model audit (auditDepth=none)";
+				const record = weakSettlementRecord(unitId, stub, [], `audit-failed: precheck-failed — ${failedWhy}`, undefined, closePrechecksSection(unitId));
 				nameSupersededSettlement(branch, unitId, record);
 				commitPrecheckedTerminal(pi, unitId, span, newClass, true);
 				pi.appendEntry(SAM_LEDGER_CUSTOM_TYPE, record);
 				updatePrecheckedUnitInMemory(unitId, newClass);
-				emit(ctx, `sam: unit ${unitId} settled as UNVERIFIED (audit-failed: precheck-failed) — the pre-checks refuted the stub; no model audit (auditDepth=none)`);
+				emit(ctx, `sam: unit ${unitId} settled as UNVERIFIED (audit-failed: precheck-failed) — the pre-checks produced no output; no model audit (auditDepth=none)`);
 				return { ok: false, line: { unitId, form: "unverifiedAuditFailed", reason: "precheck-failed", why: failedWhy, stubLines: lines, stubChars: chars, overrideHint: hint }, skipped: false };
 			}
-			const record = precheckedSettlementRecord(unitId, stub, pre !== undefined ? pre.block : undefined, Date.now());
+			const record = precheckedSettlementRecord(unitId, stub, pre !== undefined ? renderPrecheckSummary(pre.positives) : undefined, Date.now());
 			nameSupersededSettlement(branch, unitId, record);
 			commitPrecheckedTerminal(pi, unitId, span, newClass, false);
 			pi.appendEntry(SAM_LEDGER_CUSTOM_TYPE, record);
 			updatePrecheckedUnitInMemory(unitId, newClass);
-			emit(ctx, `sam: unit ${unitId} settled as PRE-CHECKED (no model audit — auditDepth=none): pre-checks ${passed}/${passed + failedCount} passed (${record.retrievalId})`);
+			emit(ctx, `sam: unit ${unitId} settled as PRE-CHECKED (no model audit — auditDepth=none): pre-checks found ${found} reference(s), ${notFound} not found cheaply (${record.retrievalId})`);
 			return { ok: true, line: { ...preCheckedLine, retrievalId: record.retrievalId }, skipped: false };
 		} catch (err) {
 			const detail = err instanceof Error ? err.message : String(err);
@@ -4461,8 +4473,9 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 		ctx: ExtensionContext,
 		signal: AbortSignal | undefined,
 		stub: string,
+		force?: boolean, // 2026-11-30 (none-class rework): the none class FORCES the cheap pre-check — the SAM_PRECHECKS dial is bypassed (the 2026-11-27 design: none "always does the cheap precheck"); the breaker / feature-detect / runner failures still degrade to undefined (no output)
 	): Promise<SamPrecheckRecord | undefined> {
-		if (!prechecksEnabled(process.env)) return undefined;
+		if (!force && !prechecksEnabled(process.env)) return undefined;
 		if (precheckBreakerDisabled()) return undefined;
 		const executorCtx = ctx as unknown as NestedToolExecutor;
 		if (typeof executorCtx.executeTool !== "function") return undefined; // pre-1.3.0 build
@@ -4670,7 +4683,10 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 			// 2026-11-18 (stub pre-checks): the child's stub is the one checked.
 			// undefined = not run (the record field is omitted, the audit
 			// instruction is unchanged — the close never blocks on pre-checks).
-			const prechecks = await runPrechecksAtClose(pi, ctx, signal, stage.stub);
+			// 2026-11-30 (none-class rework): the none class FORCES the run
+			// (dial bypassed) — and the deterministic settlement reuses THIS
+			// result (no second run).
+			const prechecks = await runPrechecksAtClose(pi, ctx, signal, stage.stub, decision.depth === "none");
 			const record: SamCloseRecord = {
 				v: 1,
 				kind: "close",
@@ -4737,8 +4753,8 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 			let precheckedSkipped = false;
 			try {
 				if (decision.depth === "none") {
-					// 2026-11-27 (pre-checks only): no model audit — the deterministic pre-checked settlement (forced pre-checks; failed checks ⇒ UNVERIFIED "precheck-failed").
-					result = await settlePrecheckedClose(pi, ctx, unitId, stage.stub, thisSpan.span, decision, signal);
+					// 2026-11-27 (pre-checks only); 2026-11-30 (none-class rework): no model audit — the deterministic pre-checked settlement (forced pre-checks; no output ⇒ UNVERIFIED "precheck-failed").
+					result = await settlePrecheckedClose(pi, ctx, unitId, stage.stub, thisSpan.span, decision, signal, prechecks);
 					precheckedSkipped = result.skipped === true;
 				} else {
 					result = await runCloseAuditPipeline(pi, ctx, signal, { unitId, stub: stage.stub, span: thisSpan.span }, decision, arm, (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }));
@@ -5421,8 +5437,10 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				// 2026-11-18 (stub pre-checks): the model's stub is the one
 				// checked. undefined = not run (the record field is omitted,
 				// the audit instruction is unchanged — the close never blocks
-				// on pre-checks).
-				const prechecks = await runPrechecksAtClose(pi, ctx, signal, params.stub);
+				// on pre-checks). 2026-11-30 (none-class rework): the none class
+				// FORCES the run (dial bypassed) — and the deterministic
+				// settlement reuses THIS result (no second run).
+				const prechecks = await runPrechecksAtClose(pi, ctx, signal, params.stub, decision.depth === "none");
 				const record: SamCloseRecord = {
 					v: 1,
 					kind: "close",
@@ -5478,8 +5496,8 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				let precheckedSkipped = false;
 				try {
 					if (decision.depth === "none") {
-						// 2026-11-27 (pre-checks only): no model audit — the deterministic pre-checked settlement (forced pre-checks; failed checks ⇒ UNVERIFIED "precheck-failed").
-						result = await settlePrecheckedClose(pi, ctx, unitId, params.stub, thisSpan.span, decision, signal);
+						// 2026-11-27 (pre-checks only); 2026-11-30 (none-class rework): no model audit — the deterministic pre-checked settlement (forced pre-checks; no output ⇒ UNVERIFIED "precheck-failed").
+						result = await settlePrecheckedClose(pi, ctx, unitId, params.stub, thisSpan.span, decision, signal, prechecks);
 						precheckedSkipped = result.skipped === true;
 					} else {
 						result = await runCloseAuditPipeline(pi, ctx, signal, { unitId, stub: params.stub, span: thisSpan.span }, decision, undefined, (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }));
