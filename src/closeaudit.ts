@@ -132,7 +132,12 @@ export interface CloseAuditStagedItem {
  * resume the wrong session, attach to the terminal, or fork-attach):
  * session-selection flags (--session/--continue/--resume/--no-session),
  * the fork flag (--fork), the interactive mode flag (--mode <v>), and the
- * print pairing (-p <prompt> / --print <prompt> — the child gets its own).
+ * print pairing (-p <prompt> / --print <prompt> — the child gets its own),
+ * and the tool-selection flags (--tools/-t/--exclude-tools/-xt with their
+ * values, --no-tools/-nt, --no-builtin-tools/-nbt — the parent's selection is
+ * stale by child start: pi 1.7.0's fork keeps the parent's tools via the
+ * parent session, and the child's tool loadout is pinned explicitly by
+ * auditChildArgs's toolsRef — the KV-cold fix, measured 2026-12-01).
  * Everything else (model, provider, extensions, thinking wiring, session
  * dir) is inherited on purpose (same env + same HOME config by construction).
  */
@@ -148,6 +153,14 @@ export const CHILD_STRIP_FLAGS = [
 	"--fork",
 	"--name",
 	"-n",
+	"--tools",
+	"-t",
+	"--exclude-tools",
+	"-xt",
+	"--no-tools",
+	"-nt",
+	"--no-builtin-tools",
+	"-nbt",
 	"-p",
 	"--print",
 ] as const;
@@ -170,7 +183,7 @@ export const CHILD_STRIP_FLAGS = [
  * probe plan §2.11: stripping keeps one ghost entry out of the fork file).
  */
 export function stripIncompatibleArgs(baseArgs: readonly string[]): string[] {
-	const ALWAYS_VALUE = new Set<string>(["--mode", "--session", "--session-id", "--fork", "--name", "-n"]);
+	const ALWAYS_VALUE = new Set<string>(["--mode", "--session", "--session-id", "--fork", "--name", "-n", "--tools", "-t", "--exclude-tools", "-xt"]);
 	const MAYBE_VALUE = new Set<string>(["-p", "--print"]);
 	// pi 0.87.1 -p/--print value rule (cli/args.ts): a value is taken unless
 	// it starts with "@" or with "-" (a triple-dash token excepted — pi's own).
@@ -241,8 +254,58 @@ export function prepareChildArgs(cli: string, baseArgs: readonly string[], mainF
  * inherited `--model`/`--provider` (a parent started with `--model X`
  * may have switched mid-session — the audit runs on the model the
  * session uses NOW). Fail-open: `modelRef` undefined ⇒ no flag (the
- * pre-0.0.46 behaviour). */
-export function auditChildArgs(cli: string, baseArgs: readonly string[], forkFile: string, instruction: string, modelRef?: string): string[] {
+ * pre-0.0.46 behaviour).
+ *
+ * v0.0.54 (2026-12-01, KV-cold fork fix): `toolsRef` — the parent's current
+ * tool loadout pinned on the child with `--tools <csv>`. Without the pin the
+ * child's builtins follow the on-disk pi's defaultTools (all of them) ON TOP
+ * of the parent loadout the fork restores (pi 1.7.0: `_restoreToolsFromTranscript`
+ * runs only when `usesDefaultTools`, and an explicit `--tools` list sets
+ * `usesDefaultTools=false` and REPLACES the default selection — so the list
+ * survives; a reduced fork file carries no pre-compaction system messages,
+ * hence the restore would be a no-op anyway). Measured defect (2026-12-01):
+ * main process on old pi (4 builtins) vs disk pi 1.7.0 (7) → every audit child
+ * declared parent loadout + [ls,find,grep] → the prompt diverged from the
+ * main's at the tools section → LCP 0 → cold full prefill on every audit.
+ * Fail-open: `toolsRef` undefined/empty ⇒ no flag (pre-0.0.54 behaviour).
+ * Inherited tool-selection flags are always stripped (CHILD_STRIP_FLAGS),
+ * with or without the pin. */
+
+/** One system message's tool deltas, duck-typed (pi's SystemMessage shape:
+ * `toolsAdded: Tool[]`, `toolsRemoved: ToolReference[]` — only `.name` is
+ * consumed; kept version-independent, house style). */
+export interface SystemToolDeltas {
+	toolsAdded?: readonly { name: string }[];
+	toolsRemoved?: readonly { name: string }[];
+}
+
+/** v0.0.54: the tool loadout replayed from a session's system messages —
+ * `toolsAdded` minus `toolsRemoved`, applied in entry order (pi's
+ * SystemMessage contract: "replaying every system message in order yields
+ * the current prompt and tools"). Names come back in first-add order.
+ * TOTAL: never throws on partial deltas. */
+export function replayToolLoadout(systemMessages: readonly SystemToolDeltas[]): string[] {
+	const names: string[] = [];
+	const seen = new Set<string>();
+	for (const m of systemMessages) {
+		for (const t of m.toolsAdded ?? []) {
+			if (!seen.has(t.name)) {
+				seen.add(t.name);
+				names.push(t.name);
+			}
+		}
+		for (const t of m.toolsRemoved ?? []) {
+			const i = names.indexOf(t.name);
+			if (i !== -1) {
+				names.splice(i, 1);
+				seen.delete(t.name);
+			}
+		}
+	}
+	return names;
+}
+
+export function auditChildArgs(cli: string, baseArgs: readonly string[], forkFile: string, instruction: string, modelRef?: string, toolsRef?: readonly string[]): string[] {
 	const stripped = stripIncompatibleArgs(baseArgs);
 	if (!stripped.includes("--session")) stripped.push("--session", forkFile);
 	if (modelRef !== undefined && modelRef !== "") {
@@ -251,6 +314,9 @@ export function auditChildArgs(cli: string, baseArgs: readonly string[], forkFil
 			if (i !== -1) stripped.splice(i, 2);
 		}
 		stripped.push("--model", modelRef);
+	}
+	if (toolsRef !== undefined && toolsRef.length > 0) {
+		stripped.push("--tools", toolsRef.join(","));
 	}
 	return [cli, ...stripped, "-p", instruction];
 }

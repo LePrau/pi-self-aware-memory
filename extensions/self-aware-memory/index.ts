@@ -199,6 +199,8 @@ import { RETIRE_UNITS_TOOL, UNRETIRE_TOOL, retireAckText, retireRefuseText, unre
 import {
 	prepareChildArgs,
 	auditChildArgs,
+	replayToolLoadout, // v0.0.54: the KV-cold fork fix (the parent loadout pin)
+	type SystemToolDeltas, // v0.0.54
 	parsePrepareHandoff,
 	childDiagnosticDetail, // v0.0.14: D9-hatch diagnostic detail (4 KB cap, Paul)
 	auditTimeoutMs,
@@ -660,6 +662,32 @@ function modelRefOf(ctx: ExtensionContext): string | undefined {
 	const mi = modelInfo(ctx);
 	if (mi === undefined || mi.provider === "unknown" || mi.id === "unknown") return undefined;
 	return `${mi.provider}/${mi.id}`;
+}
+
+/** v0.0.54: the parent's current tool loadout for the audit/stub child's
+ * `--tools` pin (auditChildArgs's `toolsRef`) — replayed from the system
+ * messages on the active branch (pi's SystemMessage contract: replay in
+ * order yields the current tools; the branch, not the compaction-aware
+ * projection, is the source — pre-compaction system messages are dropped
+ * from the projection, which is exactly what makes reduced forks forget
+ * the loadout). The pin is what keeps a forked child's prompt identical to
+ * the main session's across a pi version skew (measured 2026-12-01: old-pi
+ * main 4 builtins vs on-disk 1.7.0's 7 → children declared +[ls,find,grep]
+ * → LCP 0 → cold full prefill every audit). Edge case (documented): a main
+ * process restarted with a tool-restriction flag drifts from its own
+ * transcript declaration — the replay tracks the transcript, and only a
+ * restart realigns everything (the pin fixes the default-tools path).
+ * Fail-open: no loadout derived ⇒ undefined ⇒ no flag. */
+function parentToolLoadoutOf(ctx: ExtensionContext): string[] | undefined {
+	const branch = ctx.sessionManager.getBranch();
+	const deltas: SystemToolDeltas[] = [];
+	for (const e of branch) {
+		if (e.type !== "message" || e.message.role !== "system") continue;
+		const m = e.message as unknown as SystemToolDeltas;
+		deltas.push({ toolsAdded: m.toolsAdded, toolsRemoved: m.toolsRemoved });
+	}
+	const names = replayToolLoadout(deltas);
+	return names.length > 0 ? names : undefined;
 }
 
 function governorView(ctx: ExtensionContext): SamGovernorView {
@@ -4399,7 +4427,7 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 		const timeoutMs = auditTimeoutMs(process.env);
 		let stubRun: Awaited<ReturnType<typeof closeAuditRunner.run>>;
 		try {
-			stubRun = await closeAuditRunner.run(auditChildArgs(cli, baseArgs, handoff.forkFile, summaryChildInstruction(unitId), modelRefOf(ctx)), {
+			stubRun = await closeAuditRunner.run(auditChildArgs(cli, baseArgs, handoff.forkFile, summaryChildInstruction(unitId), modelRefOf(ctx), parentToolLoadoutOf(ctx)), {
 				timeoutMs,
 				label: `stub-child-u${unitId}`,
 				signal,
@@ -4961,7 +4989,7 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 		}
 		let audit: { code: number | null; stdout: string; stderr: string; timedOut: boolean };
 		try {
-			audit = await closeAuditRunner.run(auditChildArgs(cli, baseArgs, handoff.forkFile, instruction, modelRefOf(ctx)), {
+			audit = await closeAuditRunner.run(auditChildArgs(cli, baseArgs, handoff.forkFile, instruction, modelRefOf(ctx), parentToolLoadoutOf(ctx)), {
 				timeoutMs,
 				label: `close-audit-u${unit.unitId}`,
 				signal,

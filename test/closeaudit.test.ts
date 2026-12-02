@@ -15,6 +15,7 @@ import {
 	stripIncompatibleArgs,
 	prepareChildArgs,
 	auditChildArgs,
+	replayToolLoadout, // v0.0.54: the KV-cold fork fix (the parent loadout pin)
 	parseGlobalCompactionEnabled,
 	parseArmMarker,
 	shouldRestoreCompaction,
@@ -669,4 +670,69 @@ test("stubStageRefusalText + STUB_STAGE_REASONS: the F4 refusal line (nothing re
 	);
 	assert.equal(STUB_STAGE_REASONS.length, 10, "the 10 stub-stage reasons (v0.0.26: + stub-update-unavailable)");
 	for (const r of STUB_STAGE_REASONS) assert.ok(r.startsWith("stub-"), `the reason '${r}' is stub-`);
+});
+
+// v0.0.54: the KV-cold fork fix — the parent tool-loadout pin.
+
+test("v0.0.54 stripIncompatibleArgs: tool-selection flags drop (value flags consume their value, booleans drop alone — pi 1.7.0 cli/args.js grammar)", () => {
+	assert.deepEqual(
+		stripIncompatibleArgs(["--tools", "read,bash", "--model", "m"]),
+		["--model", "m"],
+		"--tools <csv> drops WITH its value",
+	);
+	assert.deepEqual(
+		stripIncompatibleArgs(["-t", "read", "--exclude-tools", "x*", "--no-tools", "--no-builtin-tools", "-e", "pkg"]),
+		["-e", "pkg"],
+		"short -t consumes; -xt consumes; -nt/-nbt booleans drop alone",
+	);
+	assert.deepEqual(
+		stripIncompatibleArgs(["--session", "s", "--tools", "a", "-t", "b", "-xt", "c", "-nt", "-nbt"]),
+		[],
+		"every variant strips, whatever else is present",
+	);
+});
+
+test("v0.0.54 replayToolLoadout: toolsAdded minus toolsRemoved in entry order (pi's SystemMessage replay contract)", () => {
+	assert.deepEqual(replayToolLoadout([]), [], "no system messages ⇒ empty");
+	assert.deepEqual(replayToolLoadout([{ toolsAdded: [{ name: "read" }, { name: "bash" }] }]), ["read", "bash"], "first-add order");
+	assert.deepEqual(
+		replayToolLoadout([
+			{ toolsAdded: [{ name: "read" }, { name: "bash" }] },
+			{ toolsAdded: [{ name: "close_unit" }] },
+			{ toolsRemoved: [{ name: "bash" }] },
+		]),
+		["read", "close_unit"],
+		"a removal drops the name in place; order of the rest is kept",
+	);
+	assert.deepEqual(
+		replayToolLoadout([
+			{ toolsAdded: [{ name: "read" }] },
+			{ toolsRemoved: [{ name: "read" }] },
+			{ toolsAdded: [{ name: "read" }] },
+		]),
+		["read"],
+		"re-add after removal is allowed (once)",
+	);
+	assert.deepEqual(
+		replayToolLoadout([
+			{ toolsAdded: [{ name: "read" }, { name: "read" }] },
+			{ toolsRemoved: [{ name: "nope" }] },
+		]),
+		["read"],
+		"duplicate adds are ignored; removing an absent name is a no-op (TOTAL)",
+	);
+});
+
+test("v0.0.54 auditChildArgs: toolsRef pins --tools <csv> (replacing any inherited tool flags); undefined/empty ⇒ no flag (fail-open)", () => {
+	const pin = ["read", "bash", "close_unit"];
+	const a = auditChildArgs("/cli", [], "/sessions/fork.jsonl", "INSTR", undefined, pin);
+	assert.deepEqual(a, ["/cli", "--session", "/sessions/fork.jsonl", "--tools", "read,bash,close_unit", "-p", "INSTR"], "the pin appends --tools <csv> before -p");
+	const b = auditChildArgs("/cli", ["--tools", "old,list", "--exclude-tools", "x", "--no-builtin-tools"], "/sessions/fork.jsonl", "INSTR", undefined, pin);
+	assert.deepEqual(b, ["/cli", "--session", "/sessions/fork.jsonl", "--tools", "read,bash,close_unit", "-p", "INSTR"], "inherited tool-selection flags are stripped, even without a pin decision");
+	const c = auditChildArgs("/cli", ["--model", "m"], "/sessions/fork.jsonl", "INSTR");
+	assert.deepEqual(c, ["/cli", "--model", "m", "--session", "/sessions/fork.jsonl", "-p", "INSTR"], "toolsRef undefined ⇒ pre-0.0.54 argv (no --tools flag)");
+	const d = auditChildArgs("/cli", [], "/sessions/fork.jsonl", "INSTR", undefined, []);
+	assert.deepEqual(d, ["/cli", "--session", "/sessions/fork.jsonl", "-p", "INSTR"], "an EMPTY toolsRef ⇒ no flag (fail-open)");
+	const e = auditChildArgs("/cli", ["--model", "m", "--tools", "old"], "/sessions/fork.jsonl", "INSTR", "prov/m", pin);
+	assert.deepEqual(e, ["/cli", "--session", "/sessions/fork.jsonl", "--model", "prov/m", "--tools", "read,bash,close_unit", "-p", "INSTR"], "modelRef and toolsRef compose; inherited --model AND --tools are replaced");
 });

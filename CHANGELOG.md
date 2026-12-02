@@ -3,6 +3,11 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.54 — 2026-12-01
+
+- fix: the KV-cold fork (measured 2026-12-01: every audit/stub child on a pi 1.7.0-on-disk / old-pi-main-session skew re-prefilled ~100k tokens cold instead of reusing the main session's KV — the child's builtin set followed the disk pi's `defaultTools` on top of the restored parent loadout, so its prompt diverged from the main's at the tools section, LCP 0) — the child's tool loadout is now pinned with `--tools <parent loadout csv>` (`auditChildArgs` gains a `toolsRef` parameter; the parent loadout = the system-message `toolsAdded`/`toolsRemoved` replay over the active branch, `replayToolLoadout`): an explicit `--tools` list makes pi set `usesDefaultTools=false`, so the disk pi's default builtins never join, and the fork's transcript restore (skipped for reduced fork files) cannot override the pin
+- surface: `CHILD_STRIP_FLAGS` gains the tool-selection flags (`--tools`/`-t`/`--exclude-tools`/`-xt` with values, `--no-tools`/`-nt`/`--no-builtin-tools`/`-nbt` booleans) — a parent's tool selection is stale by child start and must never be inherited; fail-open unchanged (`toolsRef` undefined/empty ⇒ pre-0.0.54 argv)
+
 ## v0.0.53 — 2026-11-30
 
 - change: the none-class close verdict rework (per the 2026-11-30 spec) — the `none` close settles `PRE-CHECKED` whenever the (forced) pre-check run produced output, regardless of how many references resolved: unresolvable filename-like strings, out-of-scope references and false-positives are normal, not a red flag; `UNVERIFIED (audit-failed)` (reason `precheck-failed`) only when the run itself failed and produced no output (breaker, no execute tool, runner crash); `VERIFIED` was never reachable from a `none` close (unchanged)
