@@ -3,6 +3,11 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.55 — 2026-12-03
+
+- fix: the audit-reply verdict rescue can no longer turn a refutation into a pass — a rescued (non-line-1) anchor must carry the UPPERCASE verdict token (the per-fact `plausible:` / `unverified:` markers are lowercase by contract and never anchor); markdown/punctuation wrappers around the verdict (`**X**`, `` `X` ``, `# X`, `X.`, `Verdict: X`, `X — note`) are tolerated; refutation dominates: a non-empty `CORRECTIONS` section anywhere beats a weaker anchor (`none` / `n/a` / `-` / `no corrections` do not count; `DISPROVED` stays section content)
+- fix: multi-line correction lists are kept in full — a bare `CORRECTIONS:` line 1 collects its list from the following lines (was: UNAUDITABLE), continuation lines after `CORRECTIONS: item 1` join the list (were dropped), and a later distinct `CORRECTIONS:` header appends instead of overwriting (a restating duplicate still re-initializes)
+
 ## v0.0.54 — 2026-12-01
 
 - fix: the KV-cold fork (measured 2026-12-01: every audit/stub child on a pi 1.7.0-on-disk / old-pi-main-session skew re-prefilled ~100k tokens cold instead of reusing the main session's KV — the child's builtin set followed the disk pi's `defaultTools` on top of the restored parent loadout, so its prompt diverged from the main's at the tools section, LCP 0) — the child's tool loadout is now pinned with `--tools <parent loadout csv>` (`auditChildArgs` gains a `toolsRef` parameter; the parent loadout = the system-message `toolsAdded`/`toolsRemoved` replay over the active branch, `replayToolLoadout`): an explicit `--tools` list makes pi set `usesDefaultTools=false`, so the disk pi's default builtins never join, and the fork's transcript restore (skipped for reduced fork files) cannot override the pin

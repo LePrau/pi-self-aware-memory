@@ -309,31 +309,42 @@ export interface BranchAuditStaged {
  */
 export function parseBranchAuditReply(reply: string): BranchAuditParse {
 	const lines = (reply ?? "").replace(/\r\n/g, "\n").split("\n");
-	// Anchor: line 1 first (the R2 contract — byte-identical behaviour).
-	// Otherwise the filler rescue: the first later line that parses as a
-	// model verdict (first-wins — verdict first, details after).
-	let anchor = 0;
-	if (parseVerdict(lines[0] ?? "").class === "UNAUDITABLE") {
-		anchor = -1;
+	// Anchor: line 1 comes first (R2 contract, case-insensitive, and since
+	// v0.0.55 also tolerant of markdown/punctuation wrappers). Otherwise the
+	// filler rescue: the first later line that reads as a model verdict
+	// (first-wins — verdict first, details after). v0.0.55 (Paul, 2026-12-03):
+	// a RESCUED anchor must carry the UPPERCASE token — the per-fact markers
+	// ('plausible: <fact>', 'unverified: <fact>') are lowercase by contract
+	// and can never stand in as the unit's verdict.
+	let anchor = -1;
+	let head = verdictLineOf(lines[0] ?? "", false);
+	if (head !== null) anchor = 0;
+	else {
 		for (let i = 1; i < lines.length; i++) {
-			if (parseVerdict(lines[i] ?? "").class !== "UNAUDITABLE") {
+			head = verdictLineOf(lines[i] ?? "", true);
+			if (head !== null) {
 				anchor = i;
 				break;
 			}
 		}
-		if (anchor === -1) {
-			return { verdict: { class: "UNAUDITABLE" }, sections: {}, parsedClean: false };
-		}
 	}
-	const verdict = parseVerdict(lines[anchor] ?? "");
+	if (head === null || anchor === -1) {
+		return { verdict: { class: "UNAUDITABLE" }, sections: {}, parsedClean: false };
+	}
+	let verdict: Verdict = head.verdict;
 	const sections: Record<string, string> = {};
-	// CORRECTIONS: the list continues on the verdict line (the R2 shape).
-	if (verdict.class === "CORRECTIONS") sections["CORRECTIONS"] = verdict.corrections ?? "";
+	const known = new Set<string>([...BRANCH_AUDIT_SECTION_NAMES, "CORRECTIONS"]);
+	let current: string | null = null;
+	// CORRECTIONS: the list starts on the verdict line (R2 shape) and, since
+	// v0.0.55, keeps collecting on the following lines (an open section — a
+	// bare 'CORRECTIONS:' line 1 takes its whole list from there).
+	if (verdict.class === "CORRECTIONS") {
+		sections["CORRECTIONS"] = verdict.corrections ?? "";
+		current = "CORRECTIONS";
+	}
 	// A rescued anchor means the preamble is unexplained (parsedClean=false);
 	// a line-1 anchor starts clean, as before.
 	let parsedClean = anchor === 0;
-	const known = new Set<string>([...BRANCH_AUDIT_SECTION_NAMES, "CORRECTIONS"]);
-	let current: string | null = null;
 	for (let i = anchor + 1; i < lines.length; i++) {
 		const line = lines[i];
 		if (line.trim() === "") continue;
@@ -341,14 +352,67 @@ export function parseBranchAuditReply(reply: string): BranchAuditParse {
 		const name = m ? m[1].toUpperCase() : null;
 		if (name && known.has(name)) {
 			current = name;
-			sections[current] = (m ? m[2] : "").trim();
+			const content = (m ? m[2] : "").trim();
+			const prev = sections[current];
+			// v0.0.55: a repeated header only re-initializes the section when
+			// it RESTATES the section's first line (the duplicate-filler
+			// shape); distinct content appends — an earlier list is never lost.
+			if (prev === undefined || prev === "" || prev.split("\n")[0] === content) sections[current] = content;
+			else if (content !== "") sections[current] = `${prev}\n${content}`;
 		} else if (current !== null) {
-			sections[current] = `${sections[current]}\n${line.trim()}`;
+			sections[current] = sections[current] === "" ? line.trim() : `${sections[current]}\n${line.trim()}`;
 		} else if (parsedClean) {
 			parsedClean = false; // filler / unexplained line outside a section
 		}
 	}
+	const corrections = (sections["CORRECTIONS"] ?? "").trim();
+	if (verdict.class === "CORRECTIONS") {
+		// a CORRECTIONS verdict with no list is no verdict at all (parseVerdict parity)
+		if (corrections === "") return { verdict: { class: "UNAUDITABLE" }, sections: {}, parsedClean: false };
+		if ((verdict.corrections ?? "") === "") verdict = { class: "CORRECTIONS", corrections };
+	} else if (corrections !== "" && !isEmptyCorrections(corrections)) {
+		// v0.0.55 (Paul): refutation dominates — a non-empty CORRECTIONS
+		// section anywhere beats a weaker anchor (the reply contradicts
+		// itself; the correction is the information to keep).
+		verdict = { class: "CORRECTIONS", corrections };
+		parsedClean = false;
+	}
 	return { verdict, sections, parsedClean };
+}
+
+/** v0.0.55: the "no corrections" spellings a model drops into an otherwise
+ *  passing reply — none of them is a refutation. */
+function isEmptyCorrections(text: string): boolean {
+	return /^(?:none|n\/?a|nothing|-+|—|no corrections?)\.?$/i.test(text.trim());
+}
+
+/**
+ * v0.0.55: one candidate line → its verdict, tolerant of the wrappers
+ * models put around the contract token — `**X**`, `` `X` ``, `# X`, `> X`,
+ * `X.`, `Verdict: X`, and a dash separator (`X — note`) standing in for
+ * the colon. A bare `CORRECTIONS:` comes back as CORRECTIONS with an empty
+ * list (the caller collects it from the following lines). `upperOnly` (the
+ * rescue path): the token must be written uppercase. null = no verdict line.
+ */
+function verdictLineOf(raw: string, upperOnly: boolean): { verdict: Verdict } | null {
+	let s = (raw ?? "").trim();
+	s = s.replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "").replace(/^[*_`]+/, "");
+	const lead = s.match(/^verdict\s*[*_`]*\s*[:\-–—]\s*[*_`]*\s*/i);
+	if (lead) s = s.slice(lead[0].length);
+	const tok = s.match(/^(NOT-YET-VERIFIED|VERIFIED|CORRECTIONS|PLAUSIBLE)\b/i);
+	if (!tok) return null;
+	const token = tok[1];
+	if (upperOnly && token !== token.toUpperCase()) return null;
+	const rest = s.slice(token.length).replace(/^[*_`]+/, "").trim();
+	let canonical: string;
+	if (rest === "" || /^[.!]+[*_`]*$/.test(rest)) canonical = token;
+	else if (/^[:\-–—]/.test(rest)) {
+		const note = rest.slice(1).replace(/^[\s*_`]+/, "").trim();
+		if (note === "" && token.toUpperCase() === "CORRECTIONS") return { verdict: { class: "CORRECTIONS", corrections: "" } };
+		canonical = `${token}: ${note}`;
+	} else return null; // a verdict word with prose after it is no verdict
+	const v = parseVerdict(canonical);
+	return v.class === "UNAUDITABLE" ? null : { verdict: v };
 }
 
 /* ── retrieval id + settlement record ── */

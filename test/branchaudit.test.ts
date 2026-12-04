@@ -235,6 +235,83 @@ test("parseBranchAuditReply: a prose report with no verdict line at all stays UN
 	);
 });
 
+/* ── v0.0.55 (2026-12-03, Paul): the rescue never turns a refutation into
+     a pass; markdown-wrapped verdicts do anchor; multi-line CORRECTIONS
+     lists are collected in full ─────────────────────────────────────────── */
+
+test("parseBranchAuditReply: a markdown-wrapped CORRECTIONS line 1 anchors — the per-fact 'plausible:' marker below never does", () => {
+	const p = parseBranchAuditReply("**CORRECTIONS** — hash abc wrong\nDISPROVED: commit abc not found\nplausible: speedup comes from caching");
+	assert.equal(p.verdict.class, "CORRECTIONS");
+	assert.equal(p.verdict.corrections, "hash abc wrong");
+	assert.equal(p.sections["DISPROVED"], "commit abc not found\nplausible: speedup comes from caching");
+});
+
+test("parseBranchAuditReply: the rescue never anchors on a lowercase per-fact marker line", () => {
+	assert.equal(parseBranchAuditReply("Checked the stub.\nplausible: speedup comes from caching\nFACTS: x").verdict.class, "UNAUDITABLE");
+	assert.equal(parseBranchAuditReply("Checked the stub.\nnot-yet-verified: port unknown\nFACTS: x").verdict.class, "UNAUDITABLE");
+	// line 1 stays case-insensitive, as the R2 contract requires
+	assert.equal(parseBranchAuditReply("plausible: speedup comes from caching").verdict.class, "PLAUSIBLE");
+});
+
+test("parseBranchAuditReply: markdown / punctuation / 'Verdict:' wrappers around a verdict are tolerated", () => {
+	assert.equal(parseBranchAuditReply("**VERIFIED**\nFACTS: a").verdict.class, "VERIFIED");
+	assert.equal(parseBranchAuditReply("VERIFIED.\nFACTS: a").verdict.class, "VERIFIED");
+	assert.equal(parseBranchAuditReply("`PLAUSIBLE`\nFACTS: a").verdict.class, "PLAUSIBLE");
+	assert.equal(parseBranchAuditReply("# VERIFIED\nFACTS: a").verdict.class, "VERIFIED");
+	assert.equal(parseBranchAuditReply("**Verdict:** VERIFIED\nFACTS: a").verdict.class, "VERIFIED");
+	const c = parseBranchAuditReply("Verdict: CORRECTIONS: port is 9455");
+	assert.equal(c.verdict.class, "CORRECTIONS");
+	assert.equal(c.verdict.corrections, "port is 9455");
+	const d = parseBranchAuditReply("**CORRECTIONS:** port is 9455");
+	assert.equal(d.verdict.corrections, "port is 9455");
+	// a verdict word with prose after it is no verdict
+	assert.equal(parseBranchAuditReply("Verified that the stub matches the record\nFACTS: a").verdict.class, "UNAUDITABLE");
+});
+
+test("parseBranchAuditReply: a bare 'CORRECTIONS:' line 1 collects the list on the following lines", () => {
+	const p = parseBranchAuditReply("CORRECTIONS:\n- port is 9455, not 8111\n- commit is c166f12\nFACTS: a=1");
+	assert.equal(p.verdict.class, "CORRECTIONS");
+	assert.equal(p.verdict.corrections, "- port is 9455, not 8111\n- commit is c166f12");
+	assert.equal(p.sections["CORRECTIONS"], "- port is 9455, not 8111\n- commit is c166f12");
+	assert.equal(p.sections["FACTS"], "a=1");
+	assert.equal(p.parsedClean, true);
+});
+
+test("parseBranchAuditReply: a bare 'CORRECTIONS:' with no list at all stays UNAUDITABLE", () => {
+	assert.equal(parseBranchAuditReply("CORRECTIONS:\nFACTS: a=1").verdict.class, "UNAUDITABLE");
+});
+
+test("parseBranchAuditReply: continuation lines after 'CORRECTIONS: item 1' join the list", () => {
+	const p = parseBranchAuditReply("CORRECTIONS: port is 9455\n- commit is c166f12\nFACTS: a=1");
+	assert.equal(p.verdict.class, "CORRECTIONS");
+	assert.equal(p.sections["CORRECTIONS"], "port is 9455\n- commit is c166f12");
+	assert.equal(p.parsedClean, true);
+});
+
+test("parseBranchAuditReply: a later, distinct CORRECTIONS header appends — an earlier list is never lost", () => {
+	const p = parseBranchAuditReply("CORRECTIONS: port is 9455\nFACTS: a=1\nCORRECTIONS: commit is c166f12");
+	assert.equal(p.sections["CORRECTIONS"], "port is 9455\ncommit is c166f12");
+});
+
+test("parseBranchAuditReply: refutation dominates — a non-empty CORRECTIONS section beats a weaker anchor", () => {
+	for (const head of ["VERIFIED", "PLAUSIBLE", "NOT-YET-VERIFIED: partial"]) {
+		const p = parseBranchAuditReply(`${head}\nFACTS: a=1\nCORRECTIONS: the stub says 8111, observed 9455`);
+		assert.equal(p.verdict.class, "CORRECTIONS", head);
+		assert.equal(p.verdict.corrections, "the stub says 8111, observed 9455", head);
+		assert.equal(p.parsedClean, false, head);
+	}
+});
+
+test("parseBranchAuditReply: an empty-valued CORRECTIONS section ('none') does not flip the verdict", () => {
+	for (const v of ["none", "None.", "n/a", "-", "no corrections"]) {
+		assert.equal(parseBranchAuditReply(`VERIFIED\nFACTS: a=1\nCORRECTIONS: ${v}`).verdict.class, "VERIFIED", v);
+	}
+});
+
+test("parseBranchAuditReply: DISPROVED is section content, never a refutation verdict", () => {
+	assert.equal(parseBranchAuditReply("VERIFIED\nDISPROVED: the cache hypothesis (observed miss rate 0)").verdict.class, "VERIFIED");
+});
+
 test("buildSettlementRecord: a rescued preamble reply settles at its rescued verdict", () => {
 	const r = buildSettlementRecord(
 		33,
