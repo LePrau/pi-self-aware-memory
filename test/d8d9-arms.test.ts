@@ -148,10 +148,10 @@ async function closeUnit(pi: FakePi, ctx: Record<string, unknown>, stub: string,
 	pi.branch.push(msg("toolResult", (result.content[0] as { text: string }).text, { toolCallId, toolName: "close_unit", isError: false }));
 	return result;
 }
-async function messageEnd(pi: FakePi, ctx: Record<string, unknown>, content: unknown): Promise<void> {
+async function messageEnd(pi: FakePi, ctx: Record<string, unknown>, content: unknown, stopReason?: string): Promise<void> {
 	const ends = pi.listeners.get("message_end") ?? [];
 	assert.equal(ends.length, 1, "exactly one message_end listener");
-	const m = { role: "assistant", content, timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 } };
+	const m = { role: "assistant", content, timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 }, ...(stopReason !== undefined ? { stopReason } : {}) };
 	pi.branch.push({ id: nextId(), type: "message", message: m });
 	await ends[0]({ message: m }, ctx);
 }
@@ -991,6 +991,21 @@ test("2026-11-06 (settled-model gate, LIVE): a `band` nudge whose firing message
 		assert.equal(rec.trigger, "band");
 		assert.equal(rec.deliverAs, "steer", "the ledger records the live channel");
 		assert.equal(rec.suppressed, undefined, "the close-in-flight guard did not trip (bash ≠ close_unit)");
+	} finally {
+		__setCloseAuditRunner(null);
+	}
+});
+
+test("v0.0.58: a `band` nudge whose firing message HAS a toolCall but was ABORTED (Esc mid tool call) takes the DEFERRED channel — no queued steer is left dangling in pi's Steering: list", async () => {
+	const { pi, ctx } = await gatePrehistory("gate-aborted-fork.jsonl");
+	try {
+		pi.contextUsage = { tokens: 181000, contextWindow: 200000 };
+		await messageEnd(pi, ctx, [{ type: "text", text: "continuing" }, { type: "toolCall", name: "bash", id: "tc10", arguments: {} }], "aborted");
+		assert.equal(pi.sent.length, 0, "no sendUserMessage — the aborted run never drains a steer");
+		assert.equal(pi.customMessages.length, 1, "the nudge is appended (deferred) and rides the next user turn");
+		assert.deepEqual(pi.customMessages[0].options, { triggerTurn: false });
+		const rec = nudgeRecords(pi)[0] as { trigger: string; deliverAs?: string };
+		assert.equal(rec.deliverAs, "deferred");
 	} finally {
 		__setCloseAuditRunner(null);
 	}

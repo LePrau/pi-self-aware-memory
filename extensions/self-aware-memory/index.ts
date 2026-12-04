@@ -2612,6 +2612,7 @@ export default function factory(pi: ExtensionAPI): void {
 		// channel it would have used).
 		const turnOpen = modelTurnOpen(
 			(message as { content?: readonly { type: string }[] }).content,
+			(message as { stopReason?: string }).stopReason, // v0.0.58: aborted/error ⇒ settled, so no dangling steer
 		);
 		// D9 (2026-10-02): the hard guard keys to AUDIT-IN-FLIGHT / audit-fork
 		// ONLY — a pending settle no longer suppresses (the run-02 incident:
@@ -2866,6 +2867,7 @@ export default function factory(pi: ExtensionAPI): void {
 		// superseded by Paul's 2026-11-06 requirement (design note D4).
 		const turnOpen = modelTurnOpen(
 			(message as { content?: readonly { type: string }[] }).content,
+			(message as { stopReason?: string }).stopReason, // v0.0.58: aborted/error ⇒ settled, so no dangling steer
 		);
 		if (!pending) return;
 		// the nudge-family gate (shared with D7 — ONE switch for the family;
@@ -3099,7 +3101,7 @@ export default function factory(pi: ExtensionAPI): void {
 		const lastNow = lastRealUserMessage(currentBranch(ctx));
 		const decision = goalHoldRelease({ hold, lastNow, currentArmedAt: st.armedAt, final: false });
 		if (decision === "hold") return; // no new real user message beyond the hold's snapshot — wait
-		const turnOpen = modelTurnOpen((message as { content?: readonly { type: string }[] }).content);
+		const turnOpen = modelTurnOpen((message as { content?: readonly { type: string }[] }).content, (message as { stopReason?: string }).stopReason);
 		try {
 			if (decision === "deliver") {
 				// The arming input itself landed (recognized by the arming

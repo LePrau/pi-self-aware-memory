@@ -51,3 +51,12 @@ test("defensive: malformed blocks are skipped, not a throw", () => {
 	assert.equal(modelTurnOpen(content), true, "a toolCall block without a name still counts (only a NAMED fold_now is turn-terminating)");
 	assert.equal(modelTurnOpen([{ nope: true } as never, null as never]), false);
 });
+
+test("v0.0.58: an assistant message ABORTED or ERRORED is settled even with toolCall blocks (pi's loop returns without draining steers — a live steer would dangle as a visible queued message)", () => {
+	const content: GateContent = [{ type: "text", text: "let me run" }, { type: "toolCall", name: "bash", id: "tc8", arguments: {} } as never];
+	assert.equal(modelTurnOpen(content, "aborted"), false, "Esc mid tool call ⇒ deferred");
+	assert.equal(modelTurnOpen(content, "error"), false, "provider error ⇒ deferred");
+	assert.equal(modelTurnOpen(content, "toolUse"), true, "a normal tool-call stop keeps the turn open");
+	assert.equal(modelTurnOpen(content, "length"), true, "length: pi fails the truncated calls and continues the loop (steers drain)");
+	assert.equal(modelTurnOpen(content, undefined), true, "no stop reason (fixtures) ⇒ content decides, as before");
+});

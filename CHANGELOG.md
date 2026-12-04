@@ -3,6 +3,10 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.58 — 2026-12-04
+
+- fix: a SAM nudge no longer lingers as a non-editable `Steering: [sam-nudge] …` line above the editor after an interrupted (Esc) or errored reply — the settled-model gate treats `stopReason` `aborted`/`error` as settled even when the message carries tool calls, so the nudge takes the deferred channel (appended, rides the next user turn) instead of a steer pi never drains
+
 ## v0.0.57 — 2026-12-03
 
 - fix: pre-check misses no longer read as refutations when nothing was refuted — the parser's commit notes are honoured: `sam-id` tokens resolve against the SAM ledger (a hit renders `sam id <id> resolves to unit uN`, a miss is silent; standalone sam-id facts likewise), `session-id` tokens are never git-checked, ambiguous tokens (`ambiguous-digit`, `commit?`, unresolved sam ids) report a hit and stay silent on a miss; a commit check that hard-errored renders nothing — `not found in the named repos` (and `negatives`) now means a definite commit searched in the named repos and absent

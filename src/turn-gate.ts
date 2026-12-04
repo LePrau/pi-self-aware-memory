@@ -33,6 +33,11 @@
  *   streaming, `_pendingCustomMessages` flush at turn end when streaming — never a
  *   turn) and rides the NEXT user turn (a custom message is LLM-visible as role
  *   `user`, `convertToLlm`, both versions).
+ * - v0.0.58 (measured, pi 1.8.0 pi-agent-core agent-loop): a message whose
+ *   stopReason is `aborted` or `error` is treated as SETTLED even with
+ *   toolCall blocks (an Esc mid tool call) — the loop returns without
+ *   executing them or draining queued steers, so a live steer would dangle
+ *   in pi's "Steering:" list above the editor until the next user prompt.
  */
 
 /** The minimal shape of an assistant content block the gate inspects. */
@@ -57,7 +62,14 @@ export const TURN_TERMINATING_TOOL = "fold_now";
  * message, v0.0.32) ⇒ defer (append; delivered with the next user turn —
  * never an SAM-initiated round).
  */
-export function modelTurnOpen(content: GateContent): boolean {
+/** v0.0.58: the stop reasons that end pi's agent loop WITHOUT draining
+ *  queued steers (pi-agent-core agent-loop: `error`/`aborted` return right
+ *  after the message) — a live steer queued on such a message dangles in
+ *  pi's "Steering:" list until the next user prompt. */
+const SETTLING_STOP_REASONS: ReadonlySet<string> = new Set(["aborted", "error"]);
+
+export function modelTurnOpen(content: GateContent, stopReason?: string): boolean {
+	if (stopReason !== undefined && SETTLING_STOP_REASONS.has(stopReason)) return false; // v0.0.58: aborted/errored ⇒ settled regardless of the content
 	if (typeof content === "string") return false; // no tool calls ⇒ settled
 	if (!Array.isArray(content)) return false; // null/undefined ⇒ settled
 	return content.some(
