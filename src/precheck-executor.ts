@@ -90,6 +90,15 @@ export interface PrecheckClock {
 export interface PrecheckOptions {
 	/** Byte cap for the ±5-line window (settled: 2000). */
 	windowCap: number;
+	/** v0.0.57: the home dir for `~` paths — a `~/…` repo or file is checked
+	 *  raw AND expanded (single quotes never expand `~` in the shell). Absent ⇒
+	 *  raw only (the pre-0.0.57 behaviour). */
+	home?: string;
+	/** v0.0.57: the SAM ledger lookup for sam-id tokens (retrieval id → unit
+	 *  id, undefined = unknown). A hit renders a positive line; a miss renders
+	 *  none (sam ids are reported positive-only — Paul, 2026-12-03). Absent ⇒
+	 *  the pre-0.0.57 no-cheap line for sam-id facts. */
+	samIdLookup?: (id: string) => number | undefined;
 }
 
 const DEFAULT_WINDOW_CAP = 2000;
@@ -189,6 +198,15 @@ function firstStatFile(lines: string[]): string {
 	return "1 file";
 }
 
+/** v0.0.57: the probe variants of a path — raw first, then the `~`-expanded
+ *  form once a home is known (only `~` and `~/…`; `~user` stays raw). */
+function tildeVariants(p: string, home: string | undefined): string[] {
+	if (home === undefined || home === "") return [p];
+	if (p === "~") return [p, home];
+	if (p.startsWith("~/")) return [p, `${home.replace(/\/+$/, "")}/${p.slice(2)}`];
+	return [p];
+}
+
 function groupLines(claims: string[]): string[] {
 	return claims.map((c, i) => (i === 0 ? c : `    ${c}`));
 }
@@ -211,12 +229,18 @@ export async function runPrechecks(
 	const reposUsed = new Set<string>();
 	const workspaceRoot = discovery.cwd;
 
-	const valid = new Set<string>();
+	// v0.0.57: a `~/…` repo is probed raw, then expanded — whichever variant
+	// answers becomes the repo path used from here on (ordered like discovery).
+	const validRepos: string[] = [];
 	for (const repo of discovery.repos) {
-		const r = await run(runner, tally, withExit(`git -C ${q(repo.path)} status --porcelain`));
-		if (r.outcome === "ok") valid.add(repo.path);
+		for (const variant of tildeVariants(repo.path, opts.home)) {
+			const r = await run(runner, tally, withExit(`git -C ${q(variant)} status --porcelain`));
+			if (r.outcome === "ok") {
+				if (!validRepos.includes(variant)) validRepos.push(variant);
+				break;
+			}
+		}
 	}
-	const validRepos = discovery.repos.filter((r) => valid.has(r.path)).map((r) => r.path);
 
 	/* — clock (injected, or the two `date -u` forms via the runner) — */
 	let c = clock;
@@ -228,17 +252,45 @@ export async function runPrechecks(
 	entries.push(`Clock: ${c.long} · ${c.short}`);
 
 	/* — commits (most-recent repos first, first hit wins) — */
+	// v0.0.57 (Paul, 2026-12-03): the parser's reliability note decides how a
+	// token is checked and how a miss reads. Definite commits (no note, or
+	// repo-tagged) keep the negative "not found" line; `sam-id` tokens go to
+	// the SAM ledger first (positive-only); `session-id` tokens are never
+	// git-checked; ambiguous tokens (`ambiguous-digit`, `commit?`, an
+	// unresolved sam-id) report a hit and stay silent on a miss.
 	const commitFacts = facts.filter((f) => f.type === "commit" || f.type === "commit-tagged");
 	const commitHashes: string[] = [];
+	const definite = new Set<string>();
+	const noteOf = new Map<string, string | undefined>();
 	for (const f of commitFacts) {
 		const h = f.type === "commit-tagged" ? f.value.split(/\s+/).pop()! : f.value;
+		const note = f.type === "commit-tagged" ? undefined : f.note;
 		if (!commitHashes.includes(h)) commitHashes.push(h);
+		if (note === undefined) definite.add(h); // one definite mention makes the token definite
+		else if (!noteOf.has(h)) noteOf.set(h, note);
 	}
-	const commits: CommitCheck[] = [];
+	const samIdHits: { id: string; unitId: number }[] = [];
+	const sessionIdTokens: string[] = [];
+	const commits: (CommitCheck & { definite: boolean; ran: boolean })[] = [];
 	for (const h of commitHashes) {
+		const isDefinite = definite.has(h);
+		const note = isDefinite ? undefined : noteOf.get(h);
+		if (note === "session-id") {
+			sessionIdTokens.push(h);
+			continue;
+		}
+		if (note === "sam-id" && opts.samIdLookup) {
+			const unitId = opts.samIdLookup(h);
+			if (unitId !== undefined) {
+				samIdHits.push({ id: h, unitId });
+				continue;
+			}
+		}
 		let found: CommitCheck | null = null;
+		let ran = false; // some repo answered (ok or expected negative)
 		for (const repo of validRepos) {
 			const r = await run(runner, tally, withExit(`git -C ${q(repo)} log -1 --stat --format='%ad%x09%s' --date=short ${q(h)}`));
+			if (r.outcome !== "hard-error") ran = true;
 			if (r.outcome === "ok" && r.exit === 0) {
 				const parsed = parseCommitLog(r.body);
 				if (parsed) {
@@ -249,10 +301,12 @@ export async function runPrechecks(
 			}
 			if (r.outcome === "hard-error") break; // nothing more can run reliably
 		}
-		commits.push(found ?? { hash: h, repo: null, date: "", subject: "", fileStat: "" });
+		commits.push({ ...(found ?? { hash: h, repo: null, date: "", subject: "", fileStat: "" }), definite: isDefinite, ran });
 	}
-	const anyCommitMissing = commits.some((c) => c.repo === null);
-	if (commitHashes.length > 0) {
+	// a NEGATIVE verification: a definite commit, searched in the named repos, and absent
+	const isNegative = (c: { repo: string | null; definite: boolean; ran: boolean }) => c.repo === null && c.definite && c.ran;
+	const anyCommitMissing = commits.some(isNegative);
+	if (commits.some((c) => c.repo !== null || isNegative(c))) {
 		// header: reduced-noise rule — all found ⇒ repos with hits only;
 		// any miss ⇒ ALL valid repos by design
 		const headerRepos = anyCommitMissing ? validRepos : [...reposUsed].filter((r) => commits.some((c) => c.repo === r));
@@ -267,10 +321,13 @@ export async function runPrechecks(
 			entries.push(`    ${c.date} "${c.subject}"`);
 			entries.push(`    ${c.fileStat}`);
 			positives.commitsFound.push({ hash: c.hash, repo: c.repo });
-		} else {
+		} else if (isNegative(c)) {
 			entries.push(`- commit ${c.hash} not found in the named repos`);
 		}
+		// else: an ambiguous token's miss, or a check that never ran (hard
+		// error) — no line at all: "not checked" must never mean "not there"
 	}
+	for (const s of samIdHits) entries.push(`- sam id ${s.id} resolves to unit u${s.unitId} (SAM ledger)`);
 
 	/* — files (existence) + file:line / file:range — */
 	const fileFacts = facts.filter((f) => f.type === "file" && !/:\d+$/.test(f.value));
@@ -292,6 +349,19 @@ export async function runPrechecks(
 			const r = await run(runner, tally, withExit(`ls ${q(indexed.absPath)}`));
 			if (r.outcome === "ok") hits.push(indexed.absPath);
 			return hits;
+		}
+		// v0.0.57: a `~/…` claim — the raw path first, then the expanded one
+		// (the first that answers wins); a double miss falls through to the
+		// relative reading below, as before
+		const tv = tildeVariants(value, opts.home);
+		if (tv.length > 1) {
+			for (const v of tv) {
+				const r = await run(runner, tally, withExit(`ls ${q(v)}`));
+				if (r.outcome === "ok") {
+					hits.push(v);
+					return hits;
+				}
+			}
 		}
 		if (isAbs) {
 			const r = await run(runner, tally, withExit(`ls ${q(value)}`));
@@ -416,8 +486,14 @@ export async function runPrechecks(
 	line("gate", byType("gate"), "no named log");
 	line("exit-code", byType("exit-code"), "no cheaply reproducible run");
 	line("size", byType("size"), "no file association in the stub");
-	line("sam-id", byType("sam-id"), "SAM ledger — sam_retrieve, not shell");
-	line("session-id", byType("session-id"), "pi session file, not a repo");
+	if (opts.samIdLookup) {
+		// v0.0.57: positive-only — a known sam id gets its line, an unknown one gets none
+		for (const v of byType("sam-id")) {
+			const unitId = opts.samIdLookup(v);
+			if (unitId !== undefined) entries.push(`- sam id ${v} resolves to unit u${unitId} (SAM ledger)`);
+		}
+	} else line("sam-id", byType("sam-id"), "SAM ledger — sam_retrieve, not shell");
+	line("session-id", [...byType("session-id"), ...sessionIdTokens.filter((t) => !byType("session-id").includes(t))], "pi session file, not a repo");
 	line("unit-ref", byType("unit-ref"), "SAM ledger, not shell");
 	line("line-approx", byType("line-approx"), "approximate ref — window, not exact");
 	line("bare-line", byType("bare-line"), "implicit file ref — resolver needed");
@@ -447,6 +523,6 @@ export async function runPrechecks(
 		},
 		commands: tally.commands,
 		hardErrors: tally.hardErrors,
-		negatives: commits.filter((c) => c.repo === null).length + fileMisses, // 2026-11-27
+		negatives: commits.filter(isNegative).length + fileMisses, // 2026-11-27; v0.0.57: definite ones that were actually searched
 	};
 }

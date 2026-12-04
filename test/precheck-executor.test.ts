@@ -387,3 +387,99 @@ test("files: absolute claims — literal path first, relative fallback, one entr
 	// the ls negatives are expected, not hard errors (the breaker must not trip)
 	assert.equal(r.hardErrors, 0);
 });
+
+/* ── v0.0.57 (2026-12-03, Paul): pre-check correctness — `~` paths are
+     checked raw AND expanded; the parser's commit notes are honoured (sam-id
+     → ledger, positive-only; session-id → skipped; ambiguous → silent miss);
+     a hard-errored commit check renders nothing ───────────────────────── */
+
+const HOME = "/home/u";
+const noteFact = (type: string, value: string, note: string): ParsedFact => ({ type, value, spec: "", at: 0, note });
+const oneRepo = (path: string): Discovery => ({ repos: [{ path, lastEntryIndex: 1, evidence: "cd " + path }], files: [], cwd: W, scanStart: 0 });
+
+test("v0.0.57 tilde: a `~/…` repo is validated raw first, then expanded — the expanded one is used", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.status("~/proj"), err("fatal: cannot change to '~/proj': No such file or directory", 128));
+	script.set(c.status(HOME + "/proj"), ok(""));
+	script.set(c.log(HOME + "/proj", "a1b2c3d"), ok("2026-12-01\tfix x\n 1 file changed, 2 insertions(+)"));
+	const r = await runPrechecks([fact("commit", "a1b2c3d")], oneRepo("~/proj"), scripted(script), clock, { home: HOME });
+	assert.ok(r.block.includes(`- commit a1b2c3d exists in ${HOME}/proj`), r.block);
+	assert.equal(r.hardErrors, 0);
+});
+
+test("v0.0.57 tilde: a `~/…` file claim is checked raw AND expanded before the relative probe", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.status(W), ok(""));
+	script.set(c.ls("~/notes/x.md"), err("ls: cannot access '~/notes/x.md': No such file or directory", 2));
+	script.set(c.ls(HOME + "/notes/x.md"), ok(HOME + "/notes/x.md"));
+	const r = await runPrechecks([fact("file", "~/notes/x.md")], oneRepo(W), scripted(script), clock, { home: HOME });
+	assert.ok(r.block.includes(`- file ~/notes/x.md exists at ${HOME}/notes/x.md`), r.block);
+	assert.equal(r.negatives, 0);
+});
+
+test("v0.0.57 notes: a commit token noted sam-id resolves against the SAM ledger (positive line, no git call)", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.status(W), ok(""));
+	const r = await runPrechecks([noteFact("commit", "a1b2c3d4e5f6", "sam-id")], oneRepo(W), scripted(script), clock, {
+		samIdLookup: (id) => (id === "a1b2c3d4e5f6" ? 12 : undefined),
+	});
+	assert.ok(r.block.includes("- sam id a1b2c3d4e5f6 resolves to unit u12 (SAM ledger)"), r.block);
+	assert.equal(r.negatives, 0);
+	assert.ok(!r.block.includes("Git repos checked:"));
+});
+
+test("v0.0.57 notes: a sam-id the ledger does not know falls back to git — a miss is silent (no line, no negative)", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.status(W), ok(""));
+	script.set(c.log(W, "a1b2c3d4e5f6"), err("fatal: bad revision 'a1b2c3d4e5f6'", 128));
+	const r = await runPrechecks([noteFact("commit", "a1b2c3d4e5f6", "sam-id")], oneRepo(W), scripted(script), clock, { samIdLookup: () => undefined });
+	assert.ok(!r.block.includes("a1b2c3d4e5f6"), r.block);
+	assert.ok(!r.block.includes("Git repos checked:"));
+	assert.equal(r.negatives, 0);
+});
+
+test("v0.0.57 notes: a commit token noted session-id is never checked with git (the neutral session-id line)", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.status(W), ok(""));
+	const r = await runPrechecks([noteFact("commit", "01a2b3c4", "session-id")], oneRepo(W), scripted(script), clock);
+	assert.ok(r.block.includes("- session-id 01a2b3c4 — no cheap result (pi session file, not a repo)"), r.block);
+	assert.equal(r.negatives, 0);
+});
+
+test("v0.0.57 notes: ambiguous tokens (ambiguous-digit / commit?) report a hit, a miss stays silent", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.status(W), ok(""));
+	script.set(c.log(W, "1234567"), err("fatal: bad revision '1234567'", 128));
+	script.set(c.log(W, "abcdef1"), ok("2026-12-01\tfeat y\n 2 files changed, 3 insertions(+), 1 deletion(-)"));
+	const r = await runPrechecks(
+		[noteFact("commit", "1234567", "ambiguous-digit"), noteFact("commit", "abcdef1", "commit?")],
+		oneRepo(W),
+		scripted(script),
+		clock,
+	);
+	assert.ok(r.block.includes(`- commit abcdef1 exists in ${W}`), r.block);
+	assert.ok(!r.block.includes("1234567"), r.block);
+	assert.equal(r.negatives, 0);
+	assert.deepEqual(r.positives.commitsFound, [{ hash: "abcdef1", repo: W }]);
+});
+
+test("v0.0.57 hard error: a commit check that never ran renders nothing (no negative) — the breaker still counts it", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.status(W), ok(""));
+	script.set(c.log(W, "a1b2c3d"), toolErr("blocked by hook"));
+	const r = await runPrechecks([fact("commit", "a1b2c3d")], oneRepo(W), scripted(script), clock);
+	assert.ok(!r.block.includes("a1b2c3d"), r.block);
+	assert.ok(!r.block.includes("Git repos checked:"));
+	assert.equal(r.negatives, 0);
+	assert.equal(r.hardErrors, 1);
+});
+
+test("v0.0.57 sam-id facts: with a ledger lookup, a hit is a positive line and a miss is silent", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.status(W), ok(""));
+	const r = await runPrechecks([fact("sam-id", "aaaaaaaaaaaa"), fact("sam-id", "bbbbbbbbbbbb")], oneRepo(W), scripted(script), clock, {
+		samIdLookup: (id) => (id === "aaaaaaaaaaaa" ? 3 : undefined),
+	});
+	assert.ok(r.block.includes("- sam id aaaaaaaaaaaa resolves to unit u3 (SAM ledger)"), r.block);
+	assert.ok(!r.block.includes("bbbbbbbbbbbb"), r.block);
+});

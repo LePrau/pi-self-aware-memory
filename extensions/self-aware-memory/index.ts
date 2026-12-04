@@ -351,6 +351,7 @@ import {
 	prechecksEnabled,
 	precheckBreakerDisabled,
 	tripPrecheckBreaker,
+	shouldTripPrecheckBreaker,
 	runClosePrechecks,
 	renderPrecheckPositives, // 2026-11-18 (Phase D — summary carry): the settlement summary's positives block
 	renderPrecheckSummary, // 2026-11-30 (none-class rework): the none-class settlement summary (positives + closing statement)
@@ -4502,6 +4503,18 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 	 *  not the expected "not found" negatives the design anticipates):
 	 *  in-memory, non-persistent, with a message in the SAM-nudge-deferred
 	 *  style (Paul, 2026-11-18). */
+	/** v0.0.57: a SAM retrieval id → its unit, from any sam ledger record on
+	 *  the branch carrying both (settlements, orphan records); undefined =
+	 *  unknown. */
+	function samIdUnit(branch: readonly PlainEntry[], id: string): number | undefined {
+		for (const e of branch) {
+			if (e.kind !== "custom" || e.customType !== SAM_LEDGER_CUSTOM_TYPE) continue;
+			const d = e.data as { retrievalId?: unknown; unitId?: unknown } | undefined;
+			if (d !== undefined && d.retrievalId === id && typeof d.unitId === "number") return d.unitId;
+		}
+		return undefined;
+	}
+
 	async function runPrechecksAtClose(
 		pi: ExtensionAPI,
 		ctx: ExtensionContext,
@@ -4515,6 +4528,8 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 		if (typeof executorCtx.executeTool !== "function") return undefined; // pre-1.3.0 build
 		try {
 			const runner: Runner = async (command) => {
+				// v0.0.57: once the close is interrupted, no further pre-check command runs
+				if (signal?.aborted) return { stdout: "", isError: true };
 				try {
 					const r = await executorCtx.executeTool!("bash", { command }, { signal: signal ?? new AbortController().signal });
 					const content = r.result?.content;
@@ -4528,13 +4543,19 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 					return { stdout: "", isError: true }; // a runner throw is a hard error, not a pipeline crash
 				}
 			};
+			const branchNow = currentBranch(ctx);
 			const pre = await runClosePrechecks({
 				stub,
-				entries: currentBranch(ctx),
+				entries: branchNow,
 				runner,
 				cwd: process.cwd(), // pi starts the process in the session's working directory
+				executorOptions: {
+					home: homedir(), // v0.0.57: `~/…` repos/files get probed raw AND expanded
+					samIdLookup: (id) => samIdUnit(branchNow, id), // v0.0.57: sam ids — positive-only, straight from the ledger
+				},
 			});
-			if (pre.commands > 0 && pre.hardErrors === pre.commands) {
+			if (signal?.aborted) return undefined; // v0.0.57: an interrupted close — no block rendered, no breaker trip ever
+			if (shouldTripPrecheckBreaker(pre, signal?.aborted === true)) {
 					tripPrecheckBreaker(`all ${pre.commands} pre-check bash calls hard-errored`);
 					try {
 						// The settled breaker message — the SAM-nudge-deferred channel

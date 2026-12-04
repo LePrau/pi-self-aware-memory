@@ -19,6 +19,7 @@ import {
 	precheckBreakerDisabled,
 	precheckBreakerReason,
 	tripPrecheckBreaker,
+	shouldTripPrecheckBreaker,
 	_resetPrecheckBreakerForTests,
 	plainToRawEntries,
 	runClosePrechecks,
@@ -93,6 +94,13 @@ test("breaker: fresh state enabled; the trip is sticky with a reason; the seam r
 });
 
 /* ── the PlainEntry → RawEntry adapter ──────────────────────────────────── */
+
+test("v0.0.57 shouldTripPrecheckBreaker: an all-hard-error run trips — unless the close was interrupted", () => {
+	assert.equal(shouldTripPrecheckBreaker({ commands: 3, hardErrors: 3 }, false), true);
+	assert.equal(shouldTripPrecheckBreaker({ commands: 3, hardErrors: 3 }, true), false, "an Esc / abort is no evidence the pre-checks are broken");
+	assert.equal(shouldTripPrecheckBreaker({ commands: 3, hardErrors: 2 }, false), false);
+	assert.equal(shouldTripPrecheckBreaker({ commands: 0, hardErrors: 0 }, false), false);
+});
 
 test("plainToRawEntries: message/compaction carry signal, the rest pass through inert", () => {
 	const toolCallBlock = { type: "toolCall", name: "bash", arguments: { command: "cd /w && git status" } };

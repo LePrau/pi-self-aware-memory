@@ -63,6 +63,13 @@ export function tripPrecheckBreaker(reason: string): void {
 	breaker.reason = reason;
 }
 
+/** v0.0.57 (Paul, 2026-12-03): the breaker-trip decision — every bash call of
+ *  the run hard-errored, AND the close was not interrupted (an Esc / abort
+ *  fails every remaining call — no evidence the pre-checks are broken). */
+export function shouldTripPrecheckBreaker(pre: { commands: number; hardErrors: number }, aborted: boolean): boolean {
+	return !aborted && pre.commands > 0 && pre.hardErrors === pre.commands;
+}
+
 /** Test seam — resets the breaker between test runs (the live process never
  *  resets it: the trip lasts the session by design). */
 export function _resetPrecheckBreakerForTests(): void {

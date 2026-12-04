@@ -3,6 +3,11 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.57 — 2026-12-03
+
+- fix: pre-check misses no longer read as refutations when nothing was refuted — the parser's commit notes are honoured: `sam-id` tokens resolve against the SAM ledger (a hit renders `sam id <id> resolves to unit uN`, a miss is silent; standalone sam-id facts likewise), `session-id` tokens are never git-checked, ambiguous tokens (`ambiguous-digit`, `commit?`, unresolved sam ids) report a hit and stay silent on a miss; a commit check that hard-errored renders nothing — `not found in the named repos` (and `negatives`) now means a definite commit searched in the named repos and absent
+- fix: `~/…` repos and file claims are probed raw AND `~`-expanded (single quotes never expanded `~`, so they always missed); an interrupted close (Esc / abort) runs no further pre-check commands, records no block, and never trips the session circuit breaker
+
 ## v0.0.56 — 2026-12-03
 
 - fix: the D10-A crash backstop no longer disarms a LIVE audit arm — every spawn-child boots with `SAM_CHILD=1` (via `childEnv`) and skips the backstop (a child sees its parent's arm marker, which is no crash evidence: the stub/prepare child used to restore `compaction.enabled=true` and delete the marker, so the later children ran unguarded)
