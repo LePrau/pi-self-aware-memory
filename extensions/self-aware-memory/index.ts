@@ -222,7 +222,8 @@ import {
 	parseGlobalCompactionEnabled,
 	parseCompactionTokens, // context-pressure safenet Q5 (2026-10-16): the deployed compaction token values
 	parseArmMarker,
-	shouldRestoreCompaction,
+	backstopAction,
+	processAlive,
 	D10A_ARM_MARKER,
 	type AuditCompactionArmMarker,
 	lastSettlementStrengthFor,
@@ -257,6 +258,7 @@ import {
 	bumpActivity,
 	CHECKPOINT_TOOL, // v0.0.31: the stale close-nudge guard reads the just-ended message
 	childEnv,
+	isSamChildProcess,
 	AUDIT_STARTED_AT_ENV, // v0.0.11 (2026-10-17, Paul): the audit-child deadline-nudge stamp
 	decideNudge,
 	envInt,
@@ -2166,7 +2168,7 @@ async function defaultArmAuditCompaction(sessionDir: string, cwd: string, unitId
 	const prev = parseGlobalCompactionEnabled(readGlobalSettingsRaw(agentDir));
 	if (prev === false) return undefined; // the user's own global off — the child sees false anyway; nothing to toggle (and the backstop must never flip it on)
 	// 1. ARM MARKER FIRST (crash safety: marker present ⇒ the file may be off ⇒ the backstop restores `prev`).
-	const marker: AuditCompactionArmMarker = { prev: true, unit: unitId, at: Date.now() };
+	const marker: AuditCompactionArmMarker = { prev: true, unit: unitId, at: Date.now(), pid: process.pid };
 	try {
 		writeFileSync(armMarkerPath(sessionDir), JSON.stringify(marker, null, 2));
 	} catch (err) {
@@ -2224,20 +2226,24 @@ export function __setArmAuditCompaction(r: ArmAuditCompaction | null): void {
  */
 export async function disarmCrashedAuditArm(sessionDir: string, cwd: string): Promise<void> {
 	const markerPath = armMarkerPath(sessionDir);
+	// v0.0.56: a SAM spawn-child sees its parent's LIVE arm, not crash evidence.
+	if (isSamChildProcess(process.env)) return;
 	let raw: string | null = null;
 	try {
 		raw = readFileSync(markerPath, "utf8");
 	} catch {
 		return; // no marker — nothing to fix
 	}
-	const marker = parseArmMarker(raw); // unparseable ⇒ null ⇒ conservative restore below
+	const marker = parseArmMarker(raw); // unparseable ⇒ null ⇒ the conservative restore (backstopAction)
 	const agentDir = parentAgentDir();
 	const current = parseGlobalCompactionEnabled(readGlobalSettingsRaw(agentDir));
-	if (shouldRestoreCompaction(marker, current) || (marker === null && current === false)) {
+	const action = backstopAction({ marker, markerPresent: true, currentEnabled: current, isChild: false, now: Date.now(), ownerAlive: processAlive });
+	if (action.restore) {
 		const pi = await import("@earendil-works/pi-coding-agent");
 		const mgr = pi.SettingsManager.create(cwd);
 		mgr.setCompactionEnabled(true);
 	}
+	if (!action.removeMarker) return; // v0.0.56: a live owner's arm stays (cleared by its own disarm)
 	try {
 		rmSync(markerPath, { force: true });
 	} catch {

@@ -534,6 +534,49 @@ test("D10-A: shouldRestoreCompaction (the backstop decision — idempotent, cons
 	assert.equal(shouldRestoreCompaction({ ...m, prev: false }, false), false, "marker prev:false ⇒ never flip a user preference on");
 });
 
+/* ── v0.0.56 (2026-12-03, Paul): a LIVE arm must not be disarmed by the
+     backstop — children skip it (SAM_CHILD), an alive owner pid stays ── */
+
+import { backstopAction, ARM_MARKER_MAX_AGE_MS } from "../src/closeaudit.ts";
+
+test("v0.0.56 parseArmMarker: the owner pid is kept when it is a positive integer, dropped otherwise", () => {
+	assert.deepEqual(parseArmMarker(JSON.stringify({ prev: true, unit: 7, at: 123, pid: 4242 })), { prev: true, unit: 7, at: 123, pid: 4242 });
+	assert.deepEqual(parseArmMarker(JSON.stringify({ prev: true, unit: 7, at: 123, pid: "4242" })), { prev: true, unit: 7, at: 123 });
+	assert.deepEqual(parseArmMarker(JSON.stringify({ prev: true, unit: 7, at: 123, pid: 0 })), { prev: true, unit: 7, at: 123 });
+});
+
+test("v0.0.56 backstopAction: a SAM child never touches the arm (no restore, marker kept)", () => {
+	const m = { prev: true, unit: 7, at: 1000, pid: 4242 };
+	assert.deepEqual(backstopAction({ marker: m, markerPresent: true, currentEnabled: false, isChild: true, now: 2000, ownerAlive: () => false }), { restore: false, removeMarker: false });
+	assert.deepEqual(backstopAction({ marker: null, markerPresent: true, currentEnabled: false, isChild: true, now: 2000, ownerAlive: () => false }), { restore: false, removeMarker: false }, "even an unparseable marker");
+});
+
+test("v0.0.56 backstopAction: a live owner keeps its arm; a dead owner is a crash (restore + remove)", () => {
+	const m = { prev: true, unit: 7, at: 1000, pid: 4242 };
+	const base = { marker: m, markerPresent: true, currentEnabled: false, isChild: false, now: 2000 };
+	assert.deepEqual(backstopAction({ ...base, ownerAlive: (pid) => pid === 4242 }), { restore: false, removeMarker: false });
+	assert.deepEqual(backstopAction({ ...base, ownerAlive: () => false }), { restore: true, removeMarker: true });
+});
+
+test("v0.0.56 backstopAction: a marker older than 8 h is stale even with a 'live' pid (pid reuse)", () => {
+	assert.equal(ARM_MARKER_MAX_AGE_MS, 8 * 3600_000);
+	const m = { prev: true, unit: 7, at: 1000, pid: 4242 };
+	assert.deepEqual(
+		backstopAction({ marker: m, markerPresent: true, currentEnabled: false, isChild: false, now: 1000 + ARM_MARKER_MAX_AGE_MS + 1, ownerAlive: () => true }),
+		{ restore: true, removeMarker: true },
+	);
+});
+
+test("v0.0.56 backstopAction: pre-0.0.56 behaviour for pid-less / unparseable / absent markers", () => {
+	const old = { prev: true, unit: 7, at: 1000 };
+	const b = { isChild: false, now: 2000, ownerAlive: () => true };
+	assert.deepEqual(backstopAction({ ...b, marker: old, markerPresent: true, currentEnabled: false }), { restore: true, removeMarker: true }, "no pid ⇒ crash evidence as before");
+	assert.deepEqual(backstopAction({ ...b, marker: old, markerPresent: true, currentEnabled: true }), { restore: false, removeMarker: true }, "already on ⇒ just clear the marker");
+	assert.deepEqual(backstopAction({ ...b, marker: null, markerPresent: true, currentEnabled: false }), { restore: true, removeMarker: true }, "unparseable ⇒ conservative restore");
+	assert.deepEqual(backstopAction({ ...b, marker: { ...old, prev: false }, markerPresent: true, currentEnabled: false }), { restore: false, removeMarker: true }, "prev:false ⇒ never flip a user preference on");
+	assert.deepEqual(backstopAction({ ...b, marker: null, markerPresent: false, currentEnabled: false }), { restore: false, removeMarker: false }, "no marker ⇒ nothing");
+});
+
 test("D10-A pin: the arm-marker filename (under the session dir — the bank home)", () => {
 	assert.equal(D10A_ARM_MARKER, "sam-audit-compaction-arm.json");
 });

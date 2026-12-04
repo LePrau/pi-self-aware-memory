@@ -924,8 +924,11 @@ export interface AuditCompactionArmMarker {
 	prev: boolean;
 	/** The unit under audit (diagnostic only). */
 	unit: number;
-	/** Arm epoch ms (diagnostic only). */
+	/** Arm epoch ms (diagnostic; since v0.0.56 also the staleness clock). */
 	at: number;
+	/** v0.0.56: the arming process id — restore happens only when this
+	 *  process is gone (absent on pre-0.0.56 markers ⇒ the old behaviour). */
+	pid?: number;
 }
 
 /**
@@ -994,7 +997,9 @@ export function parseArmMarker(raw: string | null | undefined): AuditCompactionA
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
 		const o = parsed as Record<string, unknown>;
 		if (typeof o["prev"] !== "boolean" || typeof o["unit"] !== "number" || typeof o["at"] !== "number") return null;
-		return { prev: o["prev"], unit: o["unit"], at: o["at"] };
+		const pid = o["pid"];
+		const base = { prev: o["prev"], unit: o["unit"], at: o["at"] };
+		return typeof pid === "number" && Number.isInteger(pid) && pid > 0 ? { ...base, pid } : base;
 	} catch {
 		return null;
 	}
@@ -1009,6 +1014,54 @@ export function parseArmMarker(raw: string | null | undefined): AuditCompactionA
  */
 export function shouldRestoreCompaction(marker: AuditCompactionArmMarker | null, currentEnabled: boolean): boolean {
 	return marker !== null && marker.prev === true && currentEnabled === false;
+}
+
+/** v0.0.56: an arm older than the longest realistic audit counts as stale
+ *  even when its pid answers (the OS may have reused a crashed parent's
+ *  pid). 8 h (Paul, 2026-12-03): the technical ceiling is remaining
+ *  context ÷ t/s — 262k tokens at a ≥10 t/s audit floor is ~7.3 h. */
+export const ARM_MARKER_MAX_AGE_MS = 8 * 3600_000;
+
+export interface BackstopInput {
+	/** The parsed marker (null: absent OR unparseable — cf. markerPresent). */
+	marker: AuditCompactionArmMarker | null;
+	markerPresent: boolean;
+	/** The global `compaction.enabled` value as the file reads it now. */
+	currentEnabled: boolean;
+	/** True when this process is a SAM spawn-child (SAM_CHILD=1). */
+	isChild: boolean;
+	now: number;
+	ownerAlive: (pid: number) => boolean;
+}
+
+/**
+ * Pure (v0.0.56, Paul 2026-12-03): the full D10-A backstop decision taken
+ * at session start. A SAM child never touches the arm (it sees its
+ * parent's LIVE marker); a marker whose owner pid is alive and younger
+ * than the audit-timeout cap belongs to a running audit and stays.
+ * Everything else is the pre-0.0.56 behaviour: restore on crash evidence
+ * (shouldRestoreCompaction, or a present-but-unparseable marker over a
+ * `false` file — conservative), and clear the marker.
+ */
+export function backstopAction(i: BackstopInput): { restore: boolean; removeMarker: boolean } {
+	if (!i.markerPresent || i.isChild) return { restore: false, removeMarker: false };
+	const m = i.marker;
+	if (m !== null && m.pid !== undefined && i.now - m.at <= ARM_MARKER_MAX_AGE_MS && i.ownerAlive(m.pid)) {
+		return { restore: false, removeMarker: false };
+	}
+	const restore = shouldRestoreCompaction(m, i.currentEnabled) || (m === null && i.currentEnabled === false);
+	return { restore, removeMarker: true };
+}
+
+/** v0.0.56: is a process alive? (a signal-0 probe delivers nothing;
+ *  EPERM = alive under another user; anything else = gone). Total. */
+export function processAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException)?.code === "EPERM";
+	}
 }
 
 /* ── entry-view helpers (plain AND raw entry shapes; total) ─────────────── */

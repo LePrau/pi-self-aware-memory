@@ -3,6 +3,11 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.56 — 2026-12-03
+
+- fix: the D10-A crash backstop no longer disarms a LIVE audit arm — every spawn-child boots with `SAM_CHILD=1` (via `childEnv`) and skips the backstop (a child sees its parent's arm marker, which is no crash evidence: the stub/prepare child used to restore `compaction.enabled=true` and delete the marker, so the later children ran unguarded)
+- fix: the arm marker records the arming `pid`; the backstop restores only when that process is gone or the marker is older than 8 h (pid-reuse guard) — a second pi session started during an audit leaves the arm alone; pid-less (pre-0.0.56) and unparseable markers keep the old behaviour
+
 ## v0.0.55 — 2026-12-03
 
 - fix: the audit-reply verdict rescue can no longer turn a refutation into a pass — a rescued (non-line-1) anchor must carry the UPPERCASE verdict token (the per-fact `plausible:` / `unverified:` markers are lowercase by contract and never anchor); markdown/punctuation wrappers around the verdict (`**X**`, `` `X` ``, `# X`, `X.`, `Verdict: X`, `X — note`) are tolerated; refutation dominates: a non-empty `CORRECTIONS` section anywhere beats a weaker anchor (`none` / `n/a` / `-` / `no corrections` do not count; `DISPROVED` stays section content)

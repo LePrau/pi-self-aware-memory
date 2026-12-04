@@ -56,6 +56,8 @@ import {
 	applyNudgeFire,
 	bumpActivity,
 	childEnv,
+	SAM_CHILD_ENV,
+	isSamChildProcess,
 	createNudgeRuntime,
 	decideNudge,
 	envInt,
@@ -548,6 +550,15 @@ test("childEnv: spawn-children get SAM_NUDGE=off forced; the other dials pass th
 	assert.equal(out["PATH"], "/x");
 	// and from a bare env (the parent never set the dial):
 	assert.equal(childEnv({})[NUDGE_ENV], "off");
+});
+
+test("v0.0.56 childEnv: every spawn-child carries SAM_CHILD=1 (the D10-A backstop skips in children)", () => {
+	assert.equal(childEnv({})[SAM_CHILD_ENV], "1");
+	assert.equal(childEnv({ [SAM_CHILD_ENV]: "0" })[SAM_CHILD_ENV], "1", "forced, like SAM_NUDGE");
+	assert.equal(SAM_CHILD_ENV, "SAM_CHILD");
+	assert.equal(isSamChildProcess({ SAM_CHILD: "1" }), true);
+	assert.equal(isSamChildProcess({}), false);
+	assert.equal(isSamChildProcess({ SAM_CHILD: "0" }), false);
 });
 
 /* ── texts (EXACT — Paul's wording, FINAL 2026-10-05 (commitment rewrite —

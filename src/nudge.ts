@@ -326,7 +326,18 @@ export function envInt(env: Record<string, string | undefined>, key: string, fal
  *  nudge conversation). Other dials (audit delivery, timeout) pass through.
  *  Signature = node's `spawn` env shape (`string | undefined` values). */
 export function childEnv(base: Record<string, string | undefined>): Record<string, string | undefined> {
-	return { ...base, [NUDGE_ENV]: "off" };
+	return { ...base, [NUDGE_ENV]: "off", [SAM_CHILD_ENV]: "1" };
+}
+
+/** v0.0.56 (2026-12-03, Paul): the spawn-child marker. Every SAM child
+ *  (stub/audit prepare + audit + summary children) boots with it via
+ *  childEnv; the D10-A crash backstop skips in children — a child sees its
+ *  parent's LIVE arm marker, not crash evidence. */
+export const SAM_CHILD_ENV = "SAM_CHILD";
+
+/** v0.0.56: true iff this process is a SAM spawn-child (`SAM_CHILD=1`). */
+export function isSamChildProcess(env: Record<string, string | undefined>): boolean {
+	return env[SAM_CHILD_ENV] === "1";
 }
 
 /**
