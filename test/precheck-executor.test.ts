@@ -39,12 +39,29 @@ const discovery: Discovery = {
 
 const fact = (type: string, value: string): ParsedFact => ({ type, value, spec: "", at: 0 });
 
-/** A fake runner that answers from a script (exact-command match). */
+/** A fake runner that answers from a script (exact-command match).
+ *  v0.0.59 shim: the batched repo validation (one `rev-parse
+ *  --show-toplevel` loop over all candidates) is answered from the per-dir
+ *  `c.status(dir)` declarations the older tests carry — a candidate whose
+ *  status entry is a clean exit-0 prints itself as its own repo root; a
+ *  scripted `c.validate([...])` entry beats the shim. An unscripted
+ *  `git ls-files` index lookup answers "no hits" (tests that exercise the
+ *  lookup script it explicitly). */
 function scripted(script: Map<string, RunResult>): Runner {
 	return async (command) => {
 		const hit = script.get(command);
-		if (!hit) throw new Error("UNSCRIPTED COMMAND: " + command);
-		return hit;
+		if (hit) return hit;
+		if (command.startsWith("for d in ")) {
+			const list = command.slice("for d in ".length, command.indexOf("; do "));
+			const cands = [...list.matchAll(/'((?:[^']|'\\'')*)'/g)].map((m) => m[1].replace(/'\\''/g, "'"));
+			const roots = cands.filter((d) => {
+				const st = script.get(c.status(d));
+				return st !== undefined && !st.isError && /\nEXIT:0\n$/.test(st.stdout);
+			});
+			return ok(roots.join("\n"));
+		}
+		if (/^git -C '[^']*' ls-files /.test(command)) return ok("");
+		throw new Error("UNSCRIPTED COMMAND: " + command);
 	};
 }
 
@@ -58,6 +75,11 @@ const c = {
 	probe: (candidates: string[]) =>
 		candidates.map((p) => `[ -f ${q(p)} ] && printf 'HIT %s\\n' ${q(p)}`).join(" ; ") + ` ; true 2>&1; printf '\\nEXIT:%s\\n' "$?"`,
 	sed: (range: string, p: string) => `sed -n '${range}p' ${q(p)} 2>&1; printf '\\nEXIT:%s\\n' "$?"`,
+	// v0.0.59: one batched validation across all candidates; one index lookup per repo root
+	validate: (dirs: string[]) =>
+		`for d in ${dirs.map(q).join(" ")}; do git -C "$d" rev-parse --show-toplevel 2>/dev/null; done; true 2>&1; printf '\\nEXIT:%s\\n' "$?"`,
+	lsFiles: (root: string, names: string[]) =>
+		`git -C ${q(root)} ls-files --cached --others --exclude-standard -- ${names.flatMap((n) => [q(n), q("*/" + n)]).join(" ")} 2>&1; printf '\\nEXIT:%s\\n' "$?"`,
 };
 
 const ok = (body: string): RunResult => ({ stdout: body + "\nEXIT:0\n", isError: false });
@@ -118,9 +140,9 @@ test("u8 scenario: three found commits, two files, the flat no-result lines, red
 		"    (2 files, +104/−1)",
 		"- file CURRENT_TASK.md exists at " + W + "/CURRENT_TASK.md",
 		"- file node_modules/install-pi-0.87.1.sh exists at " + W + "/node_modules/install-pi-0.87.1.sh",
-		"- testcount 9/9 — no cheap result (no gate log named in the stub)",
-		"- versions 0.0.28 / 0.0.27 / 0.87.1 — no cheap result (not checkable from the stub alone)",
-		"- date 2026-10-28 — no cheap result (consistent with the commit dates found above, not independently checked)",
+		// v0.0.59: the test count is dropped (no gate log named); versions + dates
+		// fold into ONE candidates line with the false-positive disclaimer
+		"- further candidates detected, not cheaply checkable: versions 0.0.28, 0.0.27, 0.87.1; dates 2026-10-28 (matches a commit date above) — likely partly false positives (e.g. code or log extracts); no verification work is needed for any you know to be false positives",
 	].join("\n");
 	assert.equal(r.block, expected);
 
@@ -208,7 +230,7 @@ test("files: not-found wording, multiple matches listed without extract", async 
 	script.set(c.probe([W + "/src/x.ts", DEV + "/src/x.ts", EXT + "/src/x.ts"]), ok("HIT /workspace/src/x.ts\nHIT /workspace/pi-agent/extensions/pi-self-aware-memory/src/x.ts"));
 
 	const r = await runPrechecks(facts, discovery, scripted(script), clock);
-	assert.ok(r.block.includes("- file tmp/scratch/foo.log could not cheaply be found — checked: workspace root, known git repos"));
+	assert.ok(r.block.includes("- 1 file could not cheaply be found (checked: workspace root, known repos incl. file index): tmp/scratch/foo.log"), r.block);
 	assert.ok(r.block.includes("- file src/x.ts exists at /workspace/src/x.ts and /workspace/pi-agent/extensions/pi-self-aware-memory/src/x.ts"));
 	// both roots attributed in the positives
 	const x = r.positives.filesFound.find((f) => f.claim === "src/x.ts");
@@ -274,26 +296,45 @@ test("file-range: size-only line (no content)", async () => {
 
 /* ── validity pre-filter + circuit breaker ───────────────────────────────── */
 
-test("validity: non-repo candidates are discarded; hard errors are counted and stop the commit walk", async () => {
+test("v0.0.59 validity: ONE batched rev-parse over all candidates; non-repos print nothing and are discarded (no hard error); a runner-level failure of the batch is one hard error", async () => {
 	const facts = [fact("commit", "a1b2c3d")];
 	const script = new Map<string, RunResult>();
-	// DEV fails validity (not a git repo), EXT is valid, W has a HARD error
-	script.set(c.status(W), toolErr("permission denied"));
-	script.set(c.status(EXT), ok(""));
-	script.set(c.status(DEV), err("fatal: not a git repository (or any of the parent directories): .git", 128));
+	// only EXT answers with a root; DEV and W print nothing (not repos / inaccessible)
+	script.set(c.validate([DEV, EXT, W]), ok(EXT));
 	script.set(c.log(EXT, "a1b2c3d"), err("fatal: bad revision 'a1b2c3d'", 128));
 	const r = await runPrechecks(facts, discovery, scripted(script), clock);
-	// W's hard error counted; the commit walk tried only the VALID repos —
-	// DEV was discarded by the validity filter (its status negative is EXPECTED,
-	// not a hard error), W was never valid (hard error)
-	assert.equal(r.hardErrors, 1);
+	assert.equal(r.hardErrors, 0, "a candidate that is no repo is an expected outcome");
 	assert.ok(r.block.includes("- commit a1b2c3d not found in the named repos"));
-	// reduced-noise: a miss ⇒ all VALID repos listed (EXT only)
-	// — whole-line checks: `- ${W}` / `- ${DEV}` are substrings of the EXT line
 	const blockLines = r.block.split("\n");
 	assert.ok(blockLines.includes(`- ${EXT}`));
 	assert.ok(!blockLines.includes(`- ${W}`) && !blockLines.includes(`- ${DEV}`));
 	assert.deepEqual(r.positives.commitsFound, []);
+
+	// the whole batch blocked ⇒ one hard error, no repos, the commit check never ran (stays silent)
+	const script2 = new Map<string, RunResult>([[c.validate([DEV, EXT, W]), toolErr("blocked by hook")]]);
+	const r2 = await runPrechecks(facts, discovery, scripted(script2), clock);
+	assert.equal(r2.hardErrors, 1);
+	assert.equal(r2.commands, 1);
+	assert.ok(!r2.block.includes("a1b2c3d"), r2.block);
+});
+
+test("v0.0.59 validity: candidates are deduped on the repo root — a subdirectory and its repo are searched once", async () => {
+	const disc: Discovery = {
+		repos: [
+			{ path: "/r/src", lastEntryIndex: 3, evidence: "cd /r/src && rg x" },
+			{ path: "/r", lastEntryIndex: 2, evidence: "cd /r && sed -n 1p a" },
+			{ path: "/r/ggml", lastEntryIndex: 1, evidence: "cd /r/ggml && ls" },
+		],
+		files: [],
+		cwd: W,
+		scanStart: 0,
+	};
+	const script = new Map<string, RunResult>();
+	script.set(c.validate(["/r/src", "/r", "/r/ggml"]), ok("/r\n/r\n/r"));
+	script.set(c.log("/r", "a1b2c3d"), ok("2026-12-01\tfix\n 1 file changed, 1 insertion(+)"));
+	const r = await runPrechecks([fact("commit", "a1b2c3d")], disc, scripted(script), clock);
+	assert.ok(r.block.includes("- commit a1b2c3d exists in /r"), r.block);
+	assert.equal(r.commands, 2, "one validation + one log (the root is searched once)");
 });
 
 test("circuit breaker: a runner-level failure on a file check is a hard error (and the check degrades, no throw)", async () => {
@@ -305,7 +346,7 @@ test("circuit breaker: a runner-level failure on a file check is a hard error (a
 	script.set(c.probe([W + "/src/x.ts", DEV + "/src/x.ts", EXT + "/src/x.ts"]), toolErr("blocked by hook"));
 	const r = await runPrechecks(facts, discovery, scripted(script), clock);
 	assert.equal(r.hardErrors, 1);
-	assert.ok(r.block.includes("- file src/x.ts could not cheaply be found — checked: workspace root, known git repos"));
+	assert.ok(r.block.includes("- 1 file could not cheaply be found (checked: workspace root, known repos incl. file index): src/x.ts"), r.block);
 });
 
 /* ── clock fallback + flat-line types ────────────────────────────────────── */
@@ -320,7 +361,7 @@ test("clock: not injected → the two date commands are run and both formats ren
 	assert.ok(r.block.startsWith("Clock: Thu Jan 1 00:00:00 UTC 2026 · 2026-01-01 00:00:00"));
 });
 
-test("remaining claim types: one flat self-explanatory line each, date consistency only when a commit date matches", async () => {
+test("v0.0.59 candidates: every claim the pre-check cannot cheaply check collapses into ONE candidates line (values listed, disclaimer); unit refs without a ledger lookup are dropped", async () => {
 	const facts = [
 		fact("gate", "GATE: PASS"),
 		fact("exit-code", "0"),
@@ -338,18 +379,18 @@ test("remaining claim types: one flat self-explanatory line each, date consisten
 	script.set(c.status(DEV), ok(""));
 	const r = await runPrechecks(facts, discovery, scripted(script), clock);
 	const lines = r.block.split("\n");
-	assert.ok(lines.includes("- gate GATE: PASS — no cheap result (no named log)"));
-	assert.ok(lines.includes("- exit-code 0 — no cheap result (no cheaply reproducible run)"));
-	assert.ok(lines.includes("- size 10.3 KB — no cheap result (no file association in the stub)"));
-	assert.ok(lines.includes("- sam-id 67d628bd2a7a — no cheap result (SAM ledger — sam_retrieve, not shell)"));
-	assert.ok(lines.includes("- session-id 01a12345 — no cheap result (pi session file, not a repo)"));
-	assert.ok(lines.includes("- unit-ref u8 — no cheap result (SAM ledger, not shell)"));
-	assert.ok(lines.includes("- line-approx ~1200 — no cheap result (approximate ref — window, not exact)"));
-	assert.ok(lines.includes("- bare-line :1135 — no cheap result (implicit file ref — resolver needed)"));
-	// no commit found → the date line takes the plain wording
-	assert.ok(lines.includes("- date 2026-11-18 — no cheap result (not independently checked)"));
-	// no commit claims → no repos header
+	assert.deepEqual(lines.slice(1), [
+		"- further candidates detected, not cheaply checkable: dates 2026-11-18; exit codes 0; gates GATE: PASS; sizes 10.3 KB; session ids 01a12345; sam ids 67d628bd2a7a; line refs ~1200, :1135 — likely partly false positives (e.g. code or log extracts); no verification work is needed for any you know to be false positives",
+	]);
+	assert.ok(!r.block.includes("no cheap result"), "no per-claim no-result lines any more");
+	assert.ok(!r.block.includes("u8"), "an unresolved unit ref is dropped");
 	assert.ok(!lines.includes("Git repos checked:"));
+});
+
+test("v0.0.59 candidates: at most 5 values per category, then `+N more`; duplicates collapse", async () => {
+	const facts = ["1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.0"].map((v) => fact("version", v));
+	const r = await runPrechecks(facts, oneRepo(W), scripted(new Map([[c.status(W), ok("")]])), clock);
+	assert.ok(r.block.includes("versions 1.0.0, 1.0.1, 1.0.2, 1.0.3, 1.0.4 +2 more — likely partly"), r.block);
 });
 
 // 2026-11-19 (leading-slash fix): an absolute claim is tested as the literal
@@ -378,7 +419,7 @@ test("files: absolute claims — literal path first, relative fallback, one entr
 	// one entry per claim, the claim shown as written, the hit resolved
 	assert.ok(r.block.includes(`- file ${W}/src/precheck-run.ts exists at ${W}/src/precheck-run.ts`));
 	assert.ok(r.block.includes("- file /pi-agent/README.md exists at " + W + "/pi-agent/README.md"));
-	assert.ok(r.block.includes("- file /definitely/missing.ts could not cheaply be found — checked: workspace root, known git repos"));
+	assert.ok(r.block.includes("- 1 file could not cheaply be found (checked: workspace root, known repos incl. file index): /definitely/missing.ts"), r.block);
 	// positives carry only actual hits
 	assert.deepEqual(r.positives.filesFound, [
 		{ claim: W + "/src/precheck-run.ts", paths: [W + "/src/precheck-run.ts"] },
@@ -442,7 +483,7 @@ test("v0.0.57 notes: a commit token noted session-id is never checked with git (
 	const script = new Map<string, RunResult>();
 	script.set(c.status(W), ok(""));
 	const r = await runPrechecks([noteFact("commit", "01a2b3c4", "session-id")], oneRepo(W), scripted(script), clock);
-	assert.ok(r.block.includes("- session-id 01a2b3c4 — no cheap result (pi session file, not a repo)"), r.block);
+	assert.ok(r.block.includes("session ids 01a2b3c4"), r.block); // v0.0.59: now inside the candidates line
 	assert.equal(r.negatives, 0);
 });
 
@@ -482,4 +523,126 @@ test("v0.0.57 sam-id facts: with a ledger lookup, a hit is a positive line and a
 	});
 	assert.ok(r.block.includes("- sam id aaaaaaaaaaaa resolves to unit u3 (SAM ledger)"), r.block);
 	assert.ok(!r.block.includes("bbbbbbbbbbbb"), r.block);
+});
+
+/* ── v0.0.59 (2026-12-04, Paul): pre-check noise + the file index lookup —
+     facts are filtered after parsing, before searching (dedupe, the more
+     detailed fact owns the less detailed one, line refs are no test counts);
+     names the direct probe misses are looked up in each repo's file index
+     with ONE `git ls-files` per repo; the misses fold into one line ────── */
+
+const factAt = (type: string, value: string, at: number): ParsedFact => ({ type, value, spec: "", at });
+const R = "/w/repo";
+
+test("v0.0.59 index lookup: a bare name the direct probe misses is found in the repo's file index (one hit ⇒ exists at the full path)", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.validate([R, W]), ok(R));
+	script.set(c.probe([W + "/models.h", R + "/models.h"]), ok(""));
+	script.set(c.lsFiles(R, ["models.h"]), ok("src/models/models.h"));
+	const disc: Discovery = { repos: [{ path: R, lastEntryIndex: 2, evidence: "cd " + R }, { path: W, lastEntryIndex: 1, evidence: "session cwd" }], files: [], cwd: W, scanStart: 0 };
+	const r = await runPrechecks([fact("file", "models.h")], disc, scripted(script), clock);
+	assert.ok(r.block.includes(`- file models.h exists at ${R}/src/models/models.h`), r.block);
+	assert.equal(r.negatives, 0);
+	assert.deepEqual(r.positives.filesFound, [{ claim: "models.h", paths: [`${R}/src/models/models.h`] }]);
+	assert.deepEqual(r.positives.reposUsed, [R]);
+});
+
+test("v0.0.59 index lookup: several hits for a bare name ⇒ listed, at most 3 shown", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.validate([R]), ok(R));
+	script.set(c.probe([W + "/common.cuh", R + "/common.cuh"]), ok(""));
+	script.set(c.lsFiles(R, ["common.cuh"]), ok("a/common.cuh\nb/common.cuh\nc/common.cuh\nd/common.cuh"));
+	const r = await runPrechecks([fact("file", "common.cuh")], oneRepo(R), scripted(script), clock);
+	assert.ok(r.block.includes(`- file common.cuh exists at ${R}/a/common.cuh and ${R}/b/common.cuh and ${R}/c/common.cuh (+1 more)`), r.block);
+});
+
+test("v0.0.59 index lookup: a path with directories counts only on a hit that ENDS with that path — a same-named file elsewhere is a miss", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.validate([R]), ok(R));
+	script.set(c.probe([W + "/ggml/src/ggml.c", R + "/ggml/src/ggml.c"]), ok(""));
+	script.set(c.probe([W + "/src/llama.cpp", R + "/src/llama.cpp"]), ok(""));
+	script.set(c.lsFiles(R, ["ggml.c", "llama.cpp"]), ok("vendor/ggml/src/ggml.c\nexamples/llama.cpp"));
+	const r = await runPrechecks([fact("file", "ggml/src/ggml.c"), fact("file", "src/llama.cpp")], oneRepo(R), scripted(script), clock);
+	assert.ok(r.block.includes(`- file ggml/src/ggml.c exists at ${R}/vendor/ggml/src/ggml.c`), r.block);
+	assert.ok(r.block.includes("- 1 file could not cheaply be found (checked: workspace root, known repos incl. file index): src/llama.cpp"), r.block);
+	assert.equal(r.negatives, 1);
+});
+
+test("v0.0.59 index lookup: ONE ls-files call per repo carries every name still missing; nothing is looked up when the probe found everything", async () => {
+	const seen: string[] = [];
+	const script = new Map<string, RunResult>();
+	script.set(c.validate([R, "/w/two"]), ok(R + "\n/w/two"));
+	for (const n of ["a.h", "b.cpp", "c.py"]) script.set(c.probe([W + "/" + n, R + "/" + n, "/w/two/" + n]), ok(""));
+	script.set(c.lsFiles(R, ["a.h", "b.cpp", "c.py"]), ok("x/a.h"));
+	script.set(c.lsFiles("/w/two", ["a.h", "b.cpp", "c.py"]), ok("y/b.cpp"));
+	const base = scripted(script);
+	const disc: Discovery = { repos: [{ path: R, lastEntryIndex: 2, evidence: "" }, { path: "/w/two", lastEntryIndex: 1, evidence: "" }], files: [], cwd: W, scanStart: 0 };
+	const r = await runPrechecks(["a.h", "b.cpp", "c.py"].map((n) => fact("file", n)), disc, async (cmd) => (seen.push(cmd), base(cmd)), clock);
+	assert.equal(seen.filter((x) => x.includes(" ls-files ")).length, 2, "one index lookup per repo root");
+	assert.ok(r.block.includes(`- file a.h exists at ${R}/x/a.h`));
+	assert.ok(r.block.includes("- file b.cpp exists at /w/two/y/b.cpp"));
+	assert.ok(r.block.includes("- 1 file could not cheaply be found (checked: workspace root, known repos incl. file index): c.py"), r.block);
+});
+
+test("v0.0.59 index lookup: a file-line claim with a bare name resolves through the index and gets its window", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.validate([R]), ok(R));
+	script.set(c.probe([W + "/llama-arch.cpp", R + "/llama-arch.cpp"]), ok(""));
+	script.set(c.lsFiles(R, ["llama-arch.cpp"]), ok("src/llama-arch.cpp"));
+	script.set(c.sed("793,803", R + "/src/llama-arch.cpp"), ok("x"));
+	const r = await runPrechecks([fact("file-line", "llama-arch.cpp:798")], oneRepo(R), scripted(script), clock);
+	assert.ok(r.block.includes("- file llama-arch.cpp:798\n```\nx\n```"), r.block);
+});
+
+test("v0.0.59 filter: exact duplicate facts render once; `file X` is owned by `file X:N` (the window implies existence)", async () => {
+	const script = new Map<string, RunResult>();
+	script.set(c.validate([R]), ok(R));
+	script.set(c.probe([W + "/src/a.ts", R + "/src/a.ts"]), ok(`HIT ${R}/src/a.ts`));
+	script.set(c.probe([W + "/b.ts", R + "/b.ts"]), ok(`HIT ${R}/b.ts`));
+	script.set(c.sed("5,15", R + "/src/a.ts"), ok("y"));
+	const r = await runPrechecks(
+		[factAt("file", "b.ts", 0), factAt("file", "b.ts", 20), factAt("file", "src/a.ts", 40), factAt("file-line", "src/a.ts:10", 60)],
+		oneRepo(R),
+		scripted(script),
+		clock,
+	);
+	const lines = r.block.split("\n");
+	assert.equal(lines.filter((l) => l.startsWith("- file b.ts")).length, 1, r.block);
+	assert.ok(!lines.includes(`- file src/a.ts exists at ${R}/src/a.ts`), "the plain existence line is owned by the window");
+	assert.ok(lines.includes("- file src/a.ts:10"), r.block);
+});
+
+test("v0.0.59 filter: a test count at a line-ref position (`x.cpp:89/90/126/132`) is no test count — dropped; a real one is dropped too unless a log is named", async () => {
+	const script = new Map<string, RunResult>([[c.validate([R]), ok(R)]]);
+	script.set(c.probe([W + "/x.cpp", R + "/x.cpp"]), ok(""));
+	// "x.cpp:89/90/126/132": the file-line fact covers "89"; "89/90" starts inside it; "126/132" chains on
+	const lineRef = [factAt("file-line", "x.cpp:89", 10), factAt("testcount", "89/90", 16), factAt("testcount", "126/132", 22)];
+	const r = await runPrechecks([...lineRef, factAt("testcount", "9/9", 60)], oneRepo(R), scripted(script), clock);
+	assert.ok(!r.block.includes("89/90") && !r.block.includes("126/132") && !r.block.includes("9/9"), r.block);
+	// with a named log, the real count becomes a candidate (the line-ref ones stay dropped)
+	script.set(c.probe([W + "/gate.log", R + "/gate.log"]), ok(`HIT ${R}/gate.log`));
+	const r2 = await runPrechecks([...lineRef, factAt("testcount", "9/9", 60), factAt("file", "gate.log", 70)], oneRepo(R), scripted(script), clock);
+	assert.ok(r2.block.includes("test counts 9/9"), r2.block);
+	assert.ok(!r2.block.includes("89/90"), r2.block);
+});
+
+test("v0.0.59 unit refs: resolved from the SAM ledger, positive-only", async () => {
+	const r = await runPrechecks([fact("unit-ref", "u6"), fact("unit-ref", "u99")], oneRepo(W), scripted(new Map([[c.status(W), ok("")]])), clock, {
+		unitLookup: (n) => (n === 6 ? "settled PLAUSIBLE (retrieval id 98b7321e5cb6)" : undefined),
+	});
+	assert.ok(r.block.includes("- unit u6: settled PLAUSIBLE (retrieval id 98b7321e5cb6) (SAM ledger)"), r.block);
+	assert.ok(!r.block.includes("u99"), r.block);
+});
+
+test("v0.0.59 misses line: stub order, the first 10 names, then `+N more`; file-line/range misses join it by their claim", async () => {
+	const names = Array.from({ length: 12 }, (_, i) => `f${i}.c`);
+	const script = new Map<string, RunResult>([[c.validate([R]), ok(R)]]);
+	for (const n of names) script.set(c.probe([W + "/" + n, R + "/" + n]), ok(""));
+	const facts = [...names.slice(0, 11).map((n, i) => factAt("file", n, i * 10)), factAt("file-line", "f11.c:5", 200)];
+	const r = await runPrechecks(facts, oneRepo(R), scripted(script), clock);
+	assert.ok(
+		r.block.includes("- 12 files could not cheaply be found (checked: workspace root, known repos incl. file index): f0.c, f1.c, f2.c, f3.c, f4.c, f5.c, f6.c, f7.c, f8.c, f9.c +2 more"),
+		r.block,
+	);
+	assert.equal(r.negatives, 11, "negatives keep their meaning: refuted existence claims (the line ref was never an existence claim)");
 });

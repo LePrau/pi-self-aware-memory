@@ -1,6 +1,6 @@
 {
   "name": "pi-self-aware-memory",
-  "version": "0.0.58",
+  "version": "0.0.59",
   "description": "pi extension — auditable, in-series context compaction: the agent folds its own closed work units into verified stubs while the reasoning is still warm; the raw transcript stays in the session file.",
   "type": "module",
   "keywords": [
@@ -16,6 +16,6 @@
     "@earendil-works/pi-coding-agent": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-tui": "0.87.1"
+    "@earendil-works/pi-tui": "*"
   }
 }

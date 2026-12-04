@@ -151,3 +151,14 @@ test("discoverFromSession: evidence is the truncated first command", () => {
 	const repo = d.repos.find((r) => r.path === "/w/long");
 	assert.ok(repo && repo.evidence.length <= 80 && repo.evidence.endsWith("…"));
 });
+
+test("v0.0.59 discoverFromSession: repos named in the takeover summary's `git repos used:` lines join the pool (known good — they existed at some point); deduped, ranked after the post-fold repos", () => {
+	const summary = "u3 PLAUSIBLE …\nPRE-CHECKS: git repos used: /w/a, /w/b\nu4 VERIFIED …\ngit repos used: /w/a\n";
+	const entries: RawEntry[] = [header("/workspace"), compaction(summary), assistant(bash("cd /w/post && sed -n 1p x"))];
+	const d = discoverFromSession(entries, "/fallback");
+	assert.deepEqual(d.repos.map((r) => r.path), ["/w/post", "/w/a", "/w/b", "/workspace"]);
+	assert.equal(d.repos.find((r) => r.path === "/w/a")?.evidence, "takeover summary (git repos used)");
+	// a repo found in the scan keeps its scan recency (no summary duplicate)
+	const d2 = discoverFromSession([header("/workspace"), compaction("git repos used: /w/post"), assistant(bash("cd /w/post && ls"))], "/f");
+	assert.deepEqual(d2.repos.map((r) => r.path), ["/w/post", "/workspace"]);
+});

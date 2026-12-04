@@ -20,15 +20,27 @@
  *    (date + subject, one-line stat with totals `+A/−B`)
  *  - hash not found: `commit <h> not found in the named repos` (no per-hash
  *    repo enumeration — the header carries the context)
- *  - files: `file <claim> exists at <p> [and <p2>…]` (multiple matches: all
- *    listed, NO line extract) · not found: `file <claim> could not cheaply be
- *    found — checked: workspace root, known git repos`
+ *  - files: `file <claim> exists at <p> [and <p2>…]` (multiple matches: up
+ *    to 3 listed + `(+N more)`, NO line extract) · v0.0.59: every miss —
+ *    existence, line and range claims alike — folds into ONE line `N files
+ *    could not cheaply be found (checked: workspace root, known repos incl.
+ *    file index): a, b, … +M more` (in stub order, first 10 names)
+ *  - v0.0.59 repos: ONE batched `rev-parse --show-toplevel` over all
+ *    discovered candidates, deduped on the printed root; files the direct
+ *    probe misses are looked up with ONE `git ls-files --cached --others
+ *    --exclude-standard` per root (a bare name ⇒ any path with that basename;
+ *    a path with directories ⇒ only a hit ending with that path)
  *  - file-line: `sed -n` ±5-line verbatim window in a code fence, capped at
  *    2000 bytes (oversize → the byte-count warning instead); ambiguous file →
  *    no window; file-range: size-only line `file <p>:<a>-<b> — contains N
  *    bytes`
- *  - one flat block, no group headers; every checkable claim type gets a
- *    self-explanatory line, unchecked ones prefixed `— no cheap result (…)`
+ *  - one flat block, no group headers; v0.0.59: facts are filtered first
+ *    (filterFacts — duplicates, owned `file X`, line refs read as test
+ *    counts); claims that cannot be cheaply checked (versions, dates, exit
+ *    codes, gates, sizes, test counts, session ids, approximate line refs)
+ *    collapse into ONE `further candidates detected …` line carrying the
+ *    values and a false-positive disclaimer; sam ids and unit refs are
+ *    resolved from the SAM ledger, positive-only
  *  - NEVER rejects: every failure degrades to a no-result line (Paul: the
  *    expensive model reasoning then finds the rest, as before)
  *
@@ -99,6 +111,11 @@ export interface PrecheckOptions {
 	 *  none (sam ids are reported positive-only — Paul, 2026-12-03). Absent ⇒
 	 *  the pre-0.0.57 no-cheap line for sam-id facts. */
 	samIdLookup?: (id: string) => number | undefined;
+	/** v0.0.59: the SAM ledger lookup for unit refs (`u6` → 6 → a short
+	 *  description, e.g. "settled PLAUSIBLE (retrieval id …)"; undefined =
+	 *  unknown). Positive-only: a hit renders `- unit u6: <desc> (SAM ledger)`,
+	 *  a miss — like every unit ref without a lookup — renders nothing. */
+	unitLookup?: (unit: number) => string | undefined;
 }
 
 const DEFAULT_WINDOW_CAP = 2000;
@@ -213,6 +230,76 @@ function groupLines(claims: string[]): string[] {
 
 const NO_CHEAP = "— no cheap result";
 
+/** v0.0.59: the most paths shown per multi-hit file line. */
+const MAX_HITS_SHOWN = 3;
+/** v0.0.59: the most names shown in the folded misses line. */
+const MAX_MISSES_SHOWN = 10;
+/** v0.0.59: the most values shown per category in the candidates line. */
+const MAX_CANDIDATES_SHOWN = 5;
+
+function showHits(hits: string[]): string {
+	const shown = hits.slice(0, MAX_HITS_SHOWN).join(" and ");
+	return hits.length > MAX_HITS_SHOWN ? `${shown} (+${hits.length - MAX_HITS_SHOWN} more)` : shown;
+}
+
+function capped(values: string[], max: number): string {
+	const shown = values.slice(0, max).join(", ");
+	return values.length > max ? `${shown} +${values.length - max} more` : shown;
+}
+
+function basename(p: string): string {
+	const i = p.lastIndexOf("/");
+	return i === -1 ? p : p.slice(i + 1);
+}
+
+/** The path portion of a file-line (`p:N`) or file-range (`p:A-B`) value. */
+function linePathOf(f: ParsedFact): string | undefined {
+	if (f.type === "file-line") return f.value.match(/^(.*):\d+$/)?.[1];
+	if (f.type === "file-range") return f.value.match(/^(.*):\d+-\d+$/)?.[1];
+	return undefined;
+}
+
+/**
+ * v0.0.59 (Paul, 2026-12-04): the fact filter — after parsing, before
+ * searching; the parser stays the pinned port. In order:
+ *  1. a test count at a line-ref position is no test count: one that starts
+ *     inside a file-line/file-range fact's span (`x.cpp:89/90` — the line
+ *     fact covers `89`), or chains on such a dropped one (`/126/132`);
+ *  2. a real test count can only be checked against a gate log — none named
+ *     (no `*.log` file claim) ⇒ dropped;
+ *  3. exact duplicates (same type + value) collapse to the first;
+ *  4. the more detailed fact owns the less detailed one: `file X` is dropped
+ *     when `file X:N` / `file X:A-B` exists (its window implies existence).
+ */
+export function filterFacts(facts: ParsedFact[]): ParsedFact[] {
+	const spans = facts.filter((f) => f.type === "file-line" || f.type === "file-range").map((f) => [f.at, f.at + f.value.length] as const);
+	const lineRefEnds = new Set<number>();
+	const sorted = [...facts].sort((a, b) => a.at - b.at);
+	const dropped = new Set<ParsedFact>();
+	for (const f of sorted) {
+		if (f.type !== "testcount") continue;
+		const inside = spans.some(([a, b]) => f.at >= a && f.at < b);
+		if (inside || lineRefEnds.has(f.at - 1)) {
+			dropped.add(f);
+			lineRefEnds.add(f.at + f.value.length);
+		}
+	}
+	const logNamed = facts.some((f) => /\.log$/.test(f.type === "file" ? f.value : (linePathOf(f) ?? "")));
+	const seen = new Set<string>();
+	const linePaths = new Set(facts.map(linePathOf).filter((p): p is string => p !== undefined));
+	const out: ParsedFact[] = [];
+	for (const f of facts) {
+		if (dropped.has(f)) continue;
+		if (f.type === "testcount" && !logNamed) continue;
+		const key = `${f.type}\u0000${f.value}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		if (f.type === "file" && linePaths.has(f.value)) continue;
+		out.push(f);
+	}
+	return out;
+}
+
 /* ── the pipeline ───────────────────────────────────────────────────────── */
 
 export async function runPrechecks(
@@ -222,6 +309,7 @@ export async function runPrechecks(
 	clock?: PrecheckClock,
 	opts: Partial<PrecheckOptions> = {},
 ): Promise<PrecheckResult> {
+	facts = filterFacts(facts); // v0.0.59: filter right after parsing, before any search
 	const cap = opts.windowCap ?? DEFAULT_WINDOW_CAP;
 	const tally: Tally = { commands: 0, hardErrors: 0 };
 	const entries: string[] = [];
@@ -229,15 +317,26 @@ export async function runPrechecks(
 	const reposUsed = new Set<string>();
 	const workspaceRoot = discovery.cwd;
 
-	// v0.0.57: a `~/…` repo is probed raw, then expanded — whichever variant
-	// answers becomes the repo path used from here on (ordered like discovery).
-	const validRepos: string[] = [];
+	// v0.0.59 (Paul, 2026-12-04): ONE batched validation over all candidates
+	// (`rev-parse --show-toplevel` — no working-tree scan); a candidate that
+	// is no repo prints nothing; the printed roots are deduped, so a repo
+	// reached through several subdirectories is searched once. v0.0.57: a
+	// `~/…` candidate is offered raw AND expanded (single quotes never expand it).
+	const candidates: string[] = [];
 	for (const repo of discovery.repos) {
-		for (const variant of tildeVariants(repo.path, opts.home)) {
-			const r = await run(runner, tally, withExit(`git -C ${q(variant)} status --porcelain`));
-			if (r.outcome === "ok") {
-				if (!validRepos.includes(variant)) validRepos.push(variant);
-				break;
+		for (const variant of tildeVariants(repo.path, opts.home)) if (!candidates.includes(variant)) candidates.push(variant);
+	}
+	const validRepos: string[] = [];
+	if (candidates.length > 0) {
+		const r = await run(
+			runner,
+			tally,
+			withExit(`for d in ${candidates.map(q).join(" ")}; do git -C "$d" rev-parse --show-toplevel 2>/dev/null; done; true`),
+		);
+		if (r.outcome === "ok") {
+			for (const line of r.body.split("\n")) {
+				const root = line.trim();
+				if (root !== "" && !validRepos.includes(root)) validRepos.push(root);
 			}
 		}
 	}
@@ -338,7 +437,7 @@ export async function runPrechecks(
 	 * An absolute claim is tested as the literal path first; on a miss it
 	 * falls back to the de-slashified relative reading (2026-11-19, Paul) —
 	 * the result is one hit-set per claim either way. */
-	const resolvePaths = async (value: string): Promise<string[]> => {
+	const resolvePaths = async (value: string): Promise<{ hits: string[]; lookup?: string }> => {
 		const hits: string[] = [];
 		const isAbs = value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value);
 		// 1. the session file index (paths known from edit/write/read) — a
@@ -348,7 +447,7 @@ export async function runPrechecks(
 		if (indexed) {
 			const r = await run(runner, tally, withExit(`ls ${q(indexed.absPath)}`));
 			if (r.outcome === "ok") hits.push(indexed.absPath);
-			return hits;
+			return { hits }; // a known absolute path — never looked up anywhere else
 		}
 		// v0.0.57: a `~/…` claim — the raw path first, then the expanded one
 		// (the first that answers wins); a double miss falls through to the
@@ -359,7 +458,7 @@ export async function runPrechecks(
 				const r = await run(runner, tally, withExit(`ls ${q(v)}`));
 				if (r.outcome === "ok") {
 					hits.push(v);
-					return hits;
+					return { hits };
 				}
 			}
 		}
@@ -367,7 +466,7 @@ export async function runPrechecks(
 			const r = await run(runner, tally, withExit(`ls ${q(value)}`));
 			if (r.outcome === "ok") {
 				hits.push(value);
-				return hits;
+				return { hits };
 			}
 			// absolute miss → fall through to the relative reading (leading
 			// slash / drive prefix stripped — the claim is then probed like
@@ -387,35 +486,62 @@ export async function runPrechecks(
 				if (m) hits.push(m[1]);
 			}
 		}
-		return hits;
+		return hits.length > 0 ? { hits } : { hits, lookup: value };
 	};
 
-	const checkedFiles = new Map<string, string[]>(); // claim → hits (dedupe repeated claims)
-	const checkFile = async (claim: string): Promise<string[]> => {
-		let hits = checkedFiles.get(claim);
-		if (!hits) {
-			hits = await resolvePaths(claim);
-			checkedFiles.set(claim, hits);
-			if (hits.length > 0) {
-				positives.filesFound.push({ claim, paths: hits });
-				for (const h of hits) {
-					const root = validRepos.find((r) => h === r || h.startsWith(r + "/"));
-					if (root) reposUsed.add(root);
-					else if (h === workspaceRoot || h.startsWith(workspaceRoot + "/")) reposUsed.add(workspaceRoot);
-				}
+	// v0.0.59: resolve every claim path up front (in fact order), then ONE
+	// file index lookup per repo root for the names the direct probe missed
+	const checkedFiles = new Map<string, string[]>(); // claim → its hits
+	const pending = new Map<string, string>(); // claim → its relative lookup value
+	const claimPaths: string[] = [];
+	for (const f of [...fileFacts, ...fileLineFacts, ...fileRangeFacts].sort((a, b) => a.at - b.at)) {
+		const p = f.type === "file" ? f.value : linePathOf(f);
+		if (p !== undefined && !claimPaths.includes(p)) claimPaths.push(p);
+	}
+	for (const p of claimPaths) {
+		const { hits, lookup } = await resolvePaths(p);
+		checkedFiles.set(p, hits);
+		if (hits.length === 0 && lookup !== undefined && lookup !== "") pending.set(p, lookup);
+	}
+	const indexRan = pending.size > 0 && validRepos.length > 0;
+	if (indexRan) {
+		const names = [...new Set([...pending.values()].map(basename))];
+		const found = new Map<string, string[]>();
+		for (const root of validRepos) {
+			const pathspecs = names.flatMap((n) => [q(n), q(`*/${n}`)]).join(" ");
+			const r = await run(runner, tally, withExit(`git -C ${q(root)} ls-files --cached --others --exclude-standard -- ${pathspecs}`));
+			if (r.outcome !== "ok") continue;
+			const rels = r.body.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+			for (const [claim, value] of pending) {
+				const matches = value.includes("/")
+					? rels.filter((rel) => `/${rel}`.endsWith(`/${value}`)) // a path counts only on a hit that ends with it
+					: rels.filter((rel) => basename(rel) === value);
+				if (matches.length > 0) found.set(claim, [...(found.get(claim) ?? []), ...matches.map((rel) => `${root}/${rel}`)]);
 			}
 		}
-		return hits;
-	};
+		for (const [claim, hits] of found) checkedFiles.set(claim, [...new Set(hits)]);
+	}
+	for (const p of claimPaths) {
+		const hits = checkedFiles.get(p) ?? [];
+		if (hits.length === 0) continue;
+		positives.filesFound.push({ claim: p, paths: hits });
+		for (const h of hits) {
+			const root = validRepos.find((r) => h === r || h.startsWith(r + "/"));
+			if (root) reposUsed.add(root);
+			else if (h === workspaceRoot || h.startsWith(workspaceRoot + "/")) reposUsed.add(workspaceRoot);
+		}
+	}
+	const checkFile = async (claim: string): Promise<string[]> => checkedFiles.get(claim) ?? [];
 
 	const fileEntries: string[] = [];
 	let fileMisses = 0; // 2026-11-27: the refuted existence claims (negatives)
+	const missed: { at: number; claim: string }[] = []; // v0.0.59: folded into the single line below
 	for (const f of fileFacts) {
 		const hits = await checkFile(f.value);
-		if (hits.length > 0) fileEntries.push(`- file ${f.value} exists at ${hits.join(" and ")}`);
+		if (hits.length > 0) fileEntries.push(`- file ${f.value} exists at ${showHits(hits)}`);
 		else {
 			fileMisses++;
-			fileEntries.push(`- file ${f.value} could not cheaply be found — checked: workspace root, known git repos`);
+			missed.push({ at: f.at, claim: f.value });
 		}
 	}
 	for (const f of fileLineFacts) {
@@ -427,11 +553,11 @@ export async function runPrechecks(
 		const [, path, n] = m;
 		const hits = await checkFile(path);
 		if (hits.length === 0) {
-			fileEntries.push(`- file ${f.value} ${NO_CHEAP} (file not found)`);
+			missed.push({ at: f.at, claim: f.value });
 			continue;
 		}
 		if (hits.length > 1) {
-			fileEntries.push(`- file ${f.value} ${NO_CHEAP} (ambiguous: ${hits.join(", ")})`);
+			fileEntries.push(`- file ${f.value} ${NO_CHEAP} (ambiguous: ${hits.slice(0, MAX_HITS_SHOWN).join(", ")}${hits.length > MAX_HITS_SHOWN ? ` +${hits.length - MAX_HITS_SHOWN} more` : ""})`);
 			continue;
 		}
 		const lo = Math.max(1, Number(n) - 5);
@@ -460,11 +586,11 @@ export async function runPrechecks(
 		const [, path, a, b] = m;
 		const hits = await checkFile(path);
 		if (hits.length === 0) {
-			fileEntries.push(`- file ${f.value} ${NO_CHEAP} (file not found)`);
+			missed.push({ at: f.at, claim: f.value });
 			continue;
 		}
 		if (hits.length > 1) {
-			fileEntries.push(`- file ${f.value} ${NO_CHEAP} (ambiguous: ${hits.join(", ")})`);
+			fileEntries.push(`- file ${f.value} ${NO_CHEAP} (ambiguous: ${hits.slice(0, MAX_HITS_SHOWN).join(", ")}${hits.length > MAX_HITS_SHOWN ? ` +${hits.length - MAX_HITS_SHOWN} more` : ""})`);
 			continue;
 		}
 		const r = await run(runner, tally, withExit(`sed -n '${a},${b}p' ${q(hits[0])} | wc -c`));
@@ -475,42 +601,48 @@ export async function runPrechecks(
 		fileEntries.push(`- file ${f.value} — contains ${r.body.trim()} bytes`);
 	}
 	entries.push(...fileEntries);
+	if (missed.length > 0) {
+		const names = [...new Set(missed.sort((a, b) => a.at - b.at).map((m) => m.claim))];
+		const scope = validRepos.length > 0 ? "workspace root, known repos incl. file index" : "workspace root";
+		entries.push(`- ${names.length} file${names.length === 1 ? "" : "s"} could not cheaply be found (checked: ${scope}): ${capped(names, MAX_MISSES_SHOWN)}`);
+	}
 
-	/* — the remaining claim types: flat self-explanatory lines — */
-	const line = (type: string, values: string[], reason: string) => {
-		for (const v of values) entries.push(`- ${type} ${v} ${NO_CHEAP} (${reason})`);
-	};
+	/* — v0.0.59: the positive-only ledger lines (sam ids, unit refs) — */
 	const byType = (t: string) => facts.filter((f) => f.type === t).map((f) => f.value);
-
-	line("testcount", byType("testcount"), "no gate log named in the stub");
-	line("gate", byType("gate"), "no named log");
-	line("exit-code", byType("exit-code"), "no cheaply reproducible run");
-	line("size", byType("size"), "no file association in the stub");
+	const uniq = (xs: string[]) => [...new Set(xs)];
 	if (opts.samIdLookup) {
 		// v0.0.57: positive-only — a known sam id gets its line, an unknown one gets none
-		for (const v of byType("sam-id")) {
+		for (const v of uniq(byType("sam-id"))) {
 			const unitId = opts.samIdLookup(v);
 			if (unitId !== undefined) entries.push(`- sam id ${v} resolves to unit u${unitId} (SAM ledger)`);
 		}
-	} else line("sam-id", byType("sam-id"), "SAM ledger — sam_retrieve, not shell");
-	line("session-id", [...byType("session-id"), ...sessionIdTokens.filter((t) => !byType("session-id").includes(t))], "pi session file, not a repo");
-	line("unit-ref", byType("unit-ref"), "SAM ledger, not shell");
-	line("line-approx", byType("line-approx"), "approximate ref — window, not exact");
-	line("bare-line", byType("bare-line"), "implicit file ref — resolver needed");
-
-	// versions + dates: one joined line each (settled display, round 1–3)
-	const versions = byType("version");
-	if (versions.length > 0) {
-		entries.push(`- versions ${[...new Set(versions)].join(" / ")} ${NO_CHEAP} (not checkable from the stub alone)`);
 	}
-	const dates = byType("date");
-	if (dates.length > 0) {
-		const foundDates = new Set(commits.filter((c) => c.repo).map((c) => c.date));
-		const consistent = [...new Set(dates)].some((d) => foundDates.has(d));
+	if (opts.unitLookup) {
+		for (const v of uniq(byType("unit-ref"))) {
+			const desc = opts.unitLookup(Number(v.slice(1)));
+			if (desc !== undefined) entries.push(`- unit ${v}: ${desc} (SAM ledger)`);
+		}
+	}
+
+	/* — v0.0.59 (Paul, 2026-12-04): everything the pre-check cannot cheaply
+	     check — ONE candidates line carrying the values (capped) and a
+	     false-positive disclaimer, instead of one no-result line per claim — */
+	const foundDates = new Set(commits.filter((c) => c.repo).map((c) => c.date));
+	const categories: [string, string[]][] = [
+		["versions", uniq(byType("version"))],
+		["dates", uniq(byType("date")).map((d) => (foundDates.has(d) ? `${d} (matches a commit date above)` : d))],
+		["exit codes", uniq(byType("exit-code"))],
+		["gates", uniq(byType("gate"))],
+		["sizes", uniq(byType("size"))],
+		["test counts", uniq(byType("testcount"))],
+		["session ids", uniq([...byType("session-id"), ...sessionIdTokens])],
+		["sam ids", opts.samIdLookup ? [] : uniq(byType("sam-id"))],
+		["line refs", uniq([...byType("line-approx"), ...byType("bare-line")])],
+	];
+	const parts = categories.filter(([, vs]) => vs.length > 0).map(([name, vs]) => `${name} ${capped(vs, MAX_CANDIDATES_SHOWN)}`);
+	if (parts.length > 0) {
 		entries.push(
-			`- date ${[...new Set(dates)].join(" / ")} ${NO_CHEAP} (${
-				consistent ? "consistent with the commit dates found above, not independently checked" : "not independently checked"
-			})`,
+			`- further candidates detected, not cheaply checkable: ${parts.join("; ")} — likely partly false positives (e.g. code or log extracts); no verification work is needed for any you know to be false positives`,
 		);
 	}
 

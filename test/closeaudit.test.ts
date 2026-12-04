@@ -779,3 +779,13 @@ test("v0.0.54 auditChildArgs: toolsRef pins --tools <csv> (replacing any inherit
 	const e = auditChildArgs("/cli", ["--model", "m", "--tools", "old"], "/sessions/fork.jsonl", "INSTR", "prov/m", pin);
 	assert.deepEqual(e, ["/cli", "--session", "/sessions/fork.jsonl", "--model", "prov/m", "--tools", "read,bash,close_unit", "-p", "INSTR"], "modelRef and toolsRef compose; inherited --model AND --tools are replaced");
 });
+
+import { unitRefLedgerLine } from "../src/closeaudit.ts";
+
+test("v0.0.59 unitRefLedgerLine: a unit ref resolves from the ledger — settled (verdict + retrieval id), closed-not-settled, or unknown (undefined)", () => {
+	const settlement = (unitId: number, extra: Record<string, unknown>) => ({ kind: "custom", customType: "sam", data: { v: 1, kind: "settlement", unitId, retrievalId: `r${unitId}`, ts: 1, ...extra } });
+	assert.equal(unitRefLedgerLine([E.close(1, "a"), settlement(1, { verdict: "PLAUSIBLE" })], 1), "settled PLAUSIBLE (retrieval id r1)");
+	assert.equal(unitRefLedgerLine([E.close(1, "a"), settlement(1, { verdict: "UNVERIFIED", auditPending: true })], 1), "closed, audit pending (retrieval id r1)");
+	assert.equal(unitRefLedgerLine([E.close(2, "a")], 2), "closed, not yet settled");
+	assert.equal(unitRefLedgerLine([E.close(1, "a")], 7), undefined, "an unknown unit renders nothing (positive-only)");
+});

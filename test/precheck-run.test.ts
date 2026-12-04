@@ -41,7 +41,9 @@ const clockLines = "Wed Nov 18 17:26:29 UTC 2026\n2026-11-18 17:26:29";
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const c = {
 	date: `date -u; date -u '+%Y-%m-%d %H:%M:%S' 2>&1; printf '\\nEXIT:%s\\n' "$?"`,
-	status: (dir: string) => `git -C ${q(dir)} status --porcelain 2>&1; printf '\\nEXIT:%s\\n' "$?"`,
+	// v0.0.59: one batched repo validation across all candidates (rev-parse --show-toplevel)
+	validate: (dirs: string[]) =>
+		`for d in ${dirs.map(q).join(" ")}; do git -C "$d" rev-parse --show-toplevel 2>/dev/null; done; true 2>&1; printf '\\nEXIT:%s\\n' "$?"`,
 	log: (dir: string, h: string) => `git -C ${q(dir)} log -1 --stat --format='%ad%x09%s' --date=short ${q(h)} 2>&1; printf '\\nEXIT:%s\\n' "$?"`,
 	probe: (candidates: string[]) =>
 		candidates.map((p) => `[ -f ${q(p)} ] && printf 'HIT %s\\n' ${q(p)}`).join(" ; ") + ` ; true 2>&1; printf '\\nEXIT:%s\\n' "$?"`,
@@ -125,8 +127,7 @@ test("runClosePrechecks: one commit found in the discovered repo, one relative f
 	];
 	const script = new Map<string, RunResult>([
 		[c.date, ok(clockLines)],
-		[c.status(REPO), ok("")],
-		[c.status(W), err("fatal: not a git repository\n", 128)],
+		[c.validate([REPO, W]), ok(REPO)], // W is no repo — so it prints nothing
 		[c.log(REPO, "a1b2c3d"), ok("2026-11-18\tlanded\n src/a.ts | 1 +")],
 		[c.probe([`${W}/src/a.ts`, `${REPO}/src/a.ts`]), ok(`HIT ${REPO}/src/a.ts`)],
 	]);
@@ -136,8 +137,8 @@ test("runClosePrechecks: one commit found in the discovered repo, one relative f
 		runner: scripted(script),
 		cwd: W,
 	});
-	// the run: 2 validity statuses + 1 clock + 1 commit log + 1 file probe
-	assert.equal(result.commands, 5);
+	// the run: 1 batched validation, 1 clock, 1 commit log, 1 file probe
+	assert.equal(result.commands, 4);
 	assert.equal(result.hardErrors, 0);
 	// positives (the summary-carry data — hits only, first-hit order)
 	assert.deepEqual(result.positives.reposUsed, [REPO]);

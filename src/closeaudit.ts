@@ -1321,3 +1321,15 @@ export function latestSettlementFor(entries: readonly LooseEntry[], unitId: numb
 	}
 	return undefined;
 }
+
+/** v0.0.59 (Paul, 2026-12-04): the pre-check's unit-ref lookup — a `uN`
+ *  named in a stub, resolved from the ledger. Positive-only: an unknown unit
+ *  yields undefined (the pre-check renders nothing for it). */
+export function unitRefLedgerLine(entries: readonly LooseEntry[], unitId: number): string | undefined {
+	const s = latestSettlementFor(entries, unitId);
+	if (s !== undefined) {
+		const rid = s.retrievalId !== undefined ? ` (retrieval id ${s.retrievalId})` : "";
+		return s.auditPending === true ? `closed, audit pending${rid}` : `settled ${s.verdict ?? "?"}${rid}`;
+	}
+	return closeRecordForUnit(entries, unitId) !== undefined ? "closed, not yet settled" : undefined;
+}

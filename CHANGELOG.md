@@ -3,6 +3,12 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.59 — 2026-12-04
+
+- fix: pre-check noise cut — facts are filtered before searching (duplicates collapse, `file X` is owned by `file X:N`, line refs like `x.cpp:89/90` are no longer read as test counts, test counts without a named log are dropped); every claim that cannot be cheaply checked (versions, dates, exit codes, gates, sizes, session ids, approximate line refs) collapses into ONE `further candidates detected …` line with a false-positive disclaimer; all file misses fold into one line (first 10 names); unit refs resolve from the SAM ledger, positive-only
+- feature: pre-check repo + file lookup — ONE batched `rev-parse --show-toplevel` validates all candidates (deduped on the repo root, no working-tree scan), repos named in the takeover summary's `git repos used:` lines join the pool, and names the direct probe misses are looked up with ONE `git ls-files` per repo (bare name ⇒ any path with that basename; a path ⇒ only a hit ending with it; untracked non-ignored files included)
+- fix: the audit child's deadline nudge no longer arrives after the verdict — a fire during a streaming reply is held until it ends (no tool calls ⇒ dropped, tool calls ⇒ sent then); agent_end cancels it
+
 ## v0.0.58 — 2026-12-04
 
 - fix: a SAM nudge no longer lingers as a non-editable `Steering: [sam-nudge] …` line above the editor after an interrupted (Esc) or errored reply — the settled-model gate treats `stopReason` `aborted`/`error` as settled even when the message carries tool calls, so the nudge takes the deferred channel (appended, rides the next user turn) instead of a steer pi never drains

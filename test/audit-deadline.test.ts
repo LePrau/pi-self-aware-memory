@@ -18,7 +18,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { armAuditDeadlineNudge } from "../extensions/self-aware-memory/index.ts";
+import { armAuditDeadlineNudge, auditDeadlineObserve } from "../extensions/self-aware-memory/index.ts";
 import { AUDIT_STARTED_AT_ENV } from "../src/nudge.ts";
 import { auditDeadlineNudgeText } from "../src/protocol.ts";
 
@@ -75,4 +75,76 @@ test("armAuditDeadlineNudge: already past the halfway mark ⇒ no-op (nothing to
 		delete process.env[AUDIT_STARTED_AT_ENV];
 		delete process.env["SAM_AUDIT_TIMEOUT_MS"];
 	}
+});
+
+/* ── v0.0.59 (Paul, 2026-12-04): no nudge after the verdict. Measured in the
+     2026-12-03 audit forks (u13, u28): the timer fired WHILE the final
+     verdict was streaming; the queued steer drained after it and cost an
+     extra "re-emit" turn. Now: a fire during an assistant stream stays
+     HELD until that message ends — no tool calls (the verdict) ⇒ dropped; tool
+     calls ⇒ sent then (landing before the next LLM call); agent_end
+     cancels everything. ─────────────────────────────────────────────── */
+
+const assistantMsg = (content: unknown[]) => ({ role: "assistant", content });
+
+async function withBudget(fn: () => Promise<void>): Promise<void> {
+	process.env[AUDIT_STARTED_AT_ENV] = String(Date.now());
+	process.env["SAM_AUDIT_TIMEOUT_MS"] = "600"; // the mark sits at ~0.3 s
+	try {
+		await fn();
+	} finally {
+		auditDeadlineObserve({ type: "agent_end" }); // never let a live timer leak into the next test
+		delete process.env[AUDIT_STARTED_AT_ENV];
+		delete process.env["SAM_AUDIT_TIMEOUT_MS"];
+	}
+}
+
+test("v0.0.59 deadline: a fire during the streaming verdict is held — the verdict (no tool calls) ends it ⇒ no nudge at all", async () => {
+	await withBudget(async () => {
+		const sent: Sent[] = [];
+		armAuditDeadlineNudge(fakePi(sent));
+		auditDeadlineObserve({ type: "message_start", message: assistantMsg([]) });
+		await sleep(450); // past the mark, still in the stream
+		assert.equal(sent.length, 0, "held while the reply streams");
+		auditDeadlineObserve({ type: "message_end", message: assistantMsg([{ type: "text", text: "PLAUSIBLE\nFACTS: x" }]) });
+		await sleep(50);
+		assert.equal(sent.length, 0, "the verdict is out — the nudge is dropped");
+	});
+});
+
+test("v0.0.59 deadline: a fire held during a tool-calling reply is sent when that reply ends (lands before the next LLM call)", async () => {
+	await withBudget(async () => {
+		const sent: Sent[] = [];
+		armAuditDeadlineNudge(fakePi(sent));
+		auditDeadlineObserve({ type: "message_start", message: assistantMsg([]) });
+		await sleep(450);
+		assert.equal(sent.length, 0);
+		auditDeadlineObserve({ type: "message_end", message: assistantMsg([{ type: "toolCall", name: "bash", id: "t1", arguments: {} }]) });
+		assert.equal(sent.length, 1, "released at the tool-calling message's end");
+		assert.deepEqual(sent[0].options, { deliverAs: "steer" });
+		auditDeadlineObserve({ type: "message_start", message: assistantMsg([]) });
+		auditDeadlineObserve({ type: "message_end", message: assistantMsg([{ type: "toolCall", name: "bash", id: "t2", arguments: {} }]) });
+		assert.equal(sent.length, 1, "one-shot");
+	});
+});
+
+test("v0.0.59 deadline: agent_end before the mark cancels the timer — nothing is sent afterwards", async () => {
+	await withBudget(async () => {
+		const sent: Sent[] = [];
+		armAuditDeadlineNudge(fakePi(sent));
+		auditDeadlineObserve({ type: "agent_end" });
+		await sleep(450);
+		assert.equal(sent.length, 0);
+	});
+});
+
+test("v0.0.59 deadline: a fire between replies (a tool is executing) is sent right away, as before", async () => {
+	await withBudget(async () => {
+		const sent: Sent[] = [];
+		armAuditDeadlineNudge(fakePi(sent));
+		auditDeadlineObserve({ type: "message_start", message: assistantMsg([]) });
+		auditDeadlineObserve({ type: "message_end", message: assistantMsg([{ type: "toolCall", name: "bash", id: "t1", arguments: {} }]) });
+		await sleep(450);
+		assert.equal(sent.length, 1);
+	});
 });

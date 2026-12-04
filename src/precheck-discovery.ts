@@ -12,11 +12,17 @@
  *   "we only have the sessions since the last fold anyway — this makes
  *   'from the last fold' automatically consistent in both cases");
  * - derives repo candidates from bash commands: `git -C <dir>` (wins over any
- *   `cd` in the same command), `git --git-dir=`/`--work-tree=`, and any
- *   `cd <dir>` (in a command that also invokes git — covers `sudo git` — or
- *   bare); unanchored, so subshells `(cd …)` and `bash -c "cd …"` are covered;
- *   both OS path separators; variable-indirected dirs are out of scope by
- *   design (the executor's `git status` validity filter discards strays);
+ *   `cd` in the same command), `git --git-dir=`/`--work-tree=`, and every
+ *   `cd <dir>` — whatever the command runs (`cd <repo> && sed …` weighs as
+ *   much as `cd <repo> && git log`); unanchored, so subshells `(cd …)` and
+ *   `bash -c "cd …"` are covered; both OS path separators; a relative `cd`
+ *   resolves against the session cwd, never against an earlier `cd` (each pi
+ *   bash call starts at the workspace root — Paul, 2026-12-04);
+ *   variable-indirected dirs, `cd -`, `pushd` are out of scope on purpose (the
+ *   executor's batched `rev-parse --show-toplevel` validation discards strays
+ *   and dedupes on the repo root, so one hit of a repo's root is enough);
+ * - v0.0.59: takes the repos named in the takeover summary's `git repos used:`
+ *   lines into the pool (known good — they existed at some point);
  * - always adds the session cwd (bare `git` runs there);
  * - indexes files from edit/write/read tool calls ONLY (bash-written files are
  *   invisible by design — they surface in `git log --stat`), keyed by the
@@ -83,8 +89,8 @@ const CD = new RegExp(`\\bcd\\s+${QUOTED}(${DIR})\\1`, "g");
 /**
  * Repo candidates from ONE bash command, per the settled precedence:
  * `git -C <dir>` wins over any `cd` in the same command; then
- * `--git-dir=`/`--work-tree=`; then every `cd <dir>` (bare-cd included —
- * the executor's `git status` filter discards non-repos).
+ * `--git-dir=`/`--work-tree=`; then every `cd <dir>` (in any command — the
+ * executor's batched rev-parse validation discards non-repos).
  */
 export function repoDirsOfCommand(command: string): string[] {
 	const out: string[] = [];
@@ -108,8 +114,8 @@ export function repoDirsOfCommand(command: string): string[] {
 		while ((m = GIT_WORKTREE.exec(command))) push(m[1]);
 	}
 	if (out.length === 0) {
-		// cd targets — bare cd included (the executor's `git status`
-		// validity filter is what keeps strays out, per the settled design)
+		// cd targets — in any command (the executor's batched rev-parse
+		// validation is what keeps strays out, per the settled design)
 		CD.lastIndex = 0;
 		while ((m = CD.exec(command))) push(m[2]);
 	}
@@ -186,6 +192,22 @@ export function discoverFromSession(entries: RawEntry[], fallbackCwd: string): D
 			}
 		}
 	}
+	}
+
+	// v0.0.59 (Paul, 2026-12-04): repos named in the takeover summary's
+	// `git repos used:` lines (the settlements' PRE-CHECKS) — known good, they
+	// existed at some point; ranked just ahead of the post-fold window, so a
+	// repo the window itself touched keeps its own recency. Nothing older is
+	// replayed: the window + the summary are the cheap scope by design.
+	const summary = scanStart > 0 ? entries[scanStart - 1]?.summary : undefined;
+	if (typeof summary === "string") {
+		for (const m of summary.matchAll(/git repos used: ([^\n]+)/g)) {
+			for (const raw of m[1].split(",")) {
+				const dir = raw.trim();
+				if (dir === "" || repos.has(dir)) continue;
+				repos.set(dir, { path: dir, lastEntryIndex: scanStart - 1, evidence: "takeover summary (git repos used)" });
+			}
+		}
 	}
 
 	// session cwd is always a candidate (bare `git` runs there); its recency is

@@ -65,6 +65,7 @@ import type {
 	ExtensionCommandContext,
 	ExtensionContext,
 	InputEvent,
+	MessageStartEvent, // v0.0.59: the stream start for the audit deadline
 	MessageEndEvent,
 	MessageUpdateEvent,
 	SessionBeforeCompactEvent,
@@ -236,6 +237,7 @@ import {
 	lineIsChildSession, // v0.0.25 (F7): the generalized rogue-child guard ("audit" | "stub")
 	resolvedStubFor, // v0.0.25: the latest-wins resolved stub (the explicit re-audit lever)
 	latestSettlementFor, // v0.0.25: the latest settlement (placeholder supersede guard)
+	unitRefLedgerLine, // v0.0.59: the unit-ref lookup for pre-checks (positive-only)
 	stubInstructionUnitId, // v0.0.25: the instructed unit id (update_unit's omission branch — the re-summary child)
 	stubStageRefusalText, // v0.0.25: the stub-stage refusal line (F4)
 	type StubStageReason, // v0.0.25: the stub-stage failure reasons
@@ -2361,7 +2363,24 @@ interface CloseAuditUnit {
  * nudges off in the child; this is the audit's own deadline — a separate
  * mechanism, no new dial. Unref'd: a fast verdict must not hold the child
  * process open past its run. Total: never breaks a session start.
+ *
+ * v0.0.59 (Paul, 2026-12-04: "unnecessary nudges should be avoided"): no
+ * nudge after the verdict. Measured in the 2026-12-03 audit forks (u13,
+ * u28): the timer fired WHILE the final verdict was streaming, the queued
+ * steer drained after it, and the child spent an extra "re-emit" turn. A
+ * fire during an assistant stream is HELD from now on until that message
+ * ends: no tool calls (the verdict) ⇒ dropped; tool calls ⇒ sent then (it
+ * lands after the tool results, before the next LLM call). agent_end cancels
+ * the timer and any hold. The events reach it through auditDeadlineObserve
+ * (wired in the factory's message_start / message_end / agent_end listeners).
  */
+const auditDeadline: {
+	timer: ReturnType<typeof setTimeout> | undefined;
+	send: (() => void) | undefined; // set while armed, until consumed
+	streaming: boolean;
+	held: boolean;
+} = { timer: undefined, send: undefined, streaming: false, held: false };
+
 export function armAuditDeadlineNudge(pi: ExtensionAPI): void {
 	try {
 		const raw = process.env[AUDIT_STARTED_AT_ENV];
@@ -2371,13 +2390,52 @@ export function armAuditDeadlineNudge(pi: ExtensionAPI): void {
 		const budgetMs = auditTimeoutMs(process.env);
 		const delay = startedAt + budgetMs / 2 - Date.now();
 		if (delay <= 0) return; // already past the halfway mark — nothing to save
-		setTimeout(() => {
+		if (auditDeadline.timer !== undefined) clearTimeout(auditDeadline.timer);
+		auditDeadline.streaming = false;
+		auditDeadline.held = false;
+		auditDeadline.send = () => {
+			auditDeadline.send = undefined; // fires once
 			try {
 				pi.sendUserMessage(auditDeadlineNudgeText(budgetMs), { deliverAs: "steer" });
 			} catch {
 				/* best-effort — the runner's SIGKILL timeout is the backstop */
 			}
-		}, delay).unref();
+		};
+		auditDeadline.timer = setTimeout(() => {
+			auditDeadline.timer = undefined;
+			if (auditDeadline.send === undefined) return;
+			if (auditDeadline.streaming) auditDeadline.held = true; // the decision lands at this reply's end
+			else auditDeadline.send();
+		}, delay);
+		auditDeadline.timer.unref();
+	} catch {
+		/* best-effort — total */
+	}
+}
+
+/** v0.0.59: the deadline nudge's window onto the run (no-op unless armed). */
+export function auditDeadlineObserve(ev: { type: "message_start" | "message_end" | "agent_end"; message?: { role?: string; content?: unknown } }): void {
+	try {
+		if (ev.type === "agent_end") {
+			if (auditDeadline.timer !== undefined) clearTimeout(auditDeadline.timer);
+			auditDeadline.timer = undefined;
+			auditDeadline.send = undefined;
+			auditDeadline.held = false;
+			auditDeadline.streaming = false;
+			return;
+		}
+		if (ev.message?.role !== "assistant") return;
+		if (ev.type === "message_start") {
+			auditDeadline.streaming = true;
+			return;
+		}
+		auditDeadline.streaming = false;
+		if (!auditDeadline.held) return;
+		auditDeadline.held = false;
+		const content = ev.message.content;
+		const callsTools = Array.isArray(content) && content.some((b) => b !== null && typeof b === "object" && (b as { type?: unknown }).type === "toolCall");
+		if (callsTools) auditDeadline.send?.();
+		else auditDeadline.send = undefined; // the verdict is in — no nudge after it
 	} catch {
 		/* best-effort — total */
 	}
@@ -3157,7 +3215,14 @@ export default function factory(pi: ExtensionAPI): void {
 		}
 	};
 	/** v0.87.1: the message_end event is the per-message observation point */
+	// v0.0.59: the audit child's deadline nudge holds a fire while an
+	// assistant stream is running (no nudge after the verdict) — it needs the stream start.
+	pi.on("message_start", (event: MessageStartEvent) => {
+		auditDeadlineObserve({ type: "message_start", message: event.message as { role?: string; content?: unknown } });
+	});
+
 	pi.on("message_end", (event: MessageEndEvent, ctx: ExtensionContext) => {
+		auditDeadlineObserve({ type: "message_end", message: event.message as { role?: string; content?: unknown } }); // v0.0.59 (total; no-op unless armed)
 		try {
 			const message = event.message;
 			if (message.role === "toolResult") {
@@ -3288,6 +3353,7 @@ export default function factory(pi: ExtensionAPI): void {
 	 *  no stamp).
 	 */
 	pi.on("agent_end", (_event: AgentEndEvent, ctx: ExtensionContext) => {
+		auditDeadlineObserve({ type: "agent_end" }); // v0.0.59: the run has ended — no deadline nudge after it
 		try {
 			const st = state.goalNudge;
 			const hold = st.heldOffer;
@@ -4554,6 +4620,7 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				executorOptions: {
 					home: homedir(), // v0.0.57: `~/…` repos/files get probed raw AND expanded
 					samIdLookup: (id) => samIdUnit(branchNow, id), // v0.0.57: sam ids — positive-only, straight from the ledger
+					unitLookup: (n) => unitRefLedgerLine(branchNow, n), // v0.0.59: unit refs — positive-only, straight from the ledger
 				},
 			});
 			if (signal?.aborted) return undefined; // v0.0.57: an interrupted close — no block rendered, no breaker trip ever
