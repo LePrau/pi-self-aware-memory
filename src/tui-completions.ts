@@ -26,6 +26,7 @@ export interface SamCompletionItem {
 export const SAM_COMPLETION_SUBCOMMANDS: SamCompletionItem[] = [
 	{ value: "goal", label: "goal", description: "show the stored goal (current)" },
 	{ value: "report", label: "report", description: "ledger + status readout" },
+	{ value: "setup", label: "setup", description: "the guided setup dialog (audit trade · low-context fit · auto cleanup)" }, // v0.0.60 (2026-12-04)
 	{ value: "depth", label: "depth", description: "audit depth: auto|full|medium|light (overrides the env dial in this session)" },
 	{ value: "fold", label: "fold", description: "fold unit <n> (audit the span)" },
 	{ value: "resolve", label: "resolve", description: "resolve unit <n>" },
@@ -57,7 +58,7 @@ export const SAM_DEPTH_COMPLETIONS: SamCompletionItem[] = ("auto full medium lig
 /** The registration description — short enough for the TUI line (was ~190
  *  chars; now < 120). The subcommand detail moved to the completions. */
 export const SAM_COMMAND_DESCRIPTION =
-	"pi-self-aware-memory — status; goal · report · depth <m> · fold|resolve|reaudit <n> · undo · retrieve <id> · settings";
+	"pi-self-aware-memory — goal · report · setup · depth <m> · fold|resolve|reaudit <n> · undo · retrieve <id> · settings"; // v0.0.60: setup on the line (the readout moved to the completions — stays under the 120-char TUI pin)
 
 const UNIT_COMMANDS: ReadonlySet<string> = new Set(["fold", "resolve", "reaudit"]); // audit went with the user-facing command removal (2026-10-16, Paul: the user does not trigger audits)
 

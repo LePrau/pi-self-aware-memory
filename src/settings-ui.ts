@@ -274,3 +274,110 @@ export class SamSettingsMenu {
 		/* stateless render — nothing cached */
 	}
 }
+
+/* ── /sam setup question (v0.0.60, 2026-12-04 — Paul's draft) ──────────── */
+
+/** One option of a setup question — `value` is the engine contract value
+ *  (the pinned answer; test/setup.test.ts maps it to the settings it
+ *  sets), `label` is the user-facing text (deliberately unpinned — the
+ *  wording stays tweakable without pin updates). */
+export interface SamSetupOption {
+	value: string;
+	label: string;
+}
+
+export type SamSetupQuestionResult =
+	| { kind: "cancel" }
+	| { kind: "select"; value: string };
+
+/**
+ * The `/sam setup` question component — one question, a list of OPTIONS
+ * (value + free-form label), the ✓ marks the SUGGESTED option (the
+ * pre-selected default for this question), confirm = select, cancel =
+ * skip the question (the glue treats it as "no change" and continues).
+ * Deliberately NO save key: the setup dialog applies everything at the
+ * end (the agreement step) — never per option — so there is nothing to
+ * persist mid-dialog. Same structural surface + key ids as the other
+ * components (no `@earendil-works/pi-tui` import, same 0.87.1/1.3.0
+ * typing note as the module header).
+ */
+export class SamSetupQuestion {
+	private keybindings: SamKeybindings;
+	private options: readonly SamSetupOption[];
+	private suggested: string;
+	private title: string;
+	private note: string;
+	private onDone: (result: SamSetupQuestionResult) => void;
+	private cursor: number;
+	private closed = false;
+
+	constructor(
+		keybindings: SamKeybindings,
+		options: readonly SamSetupOption[],
+		suggested: string,
+		title: string,
+		/** The question's plain-language note (shown under the title — the
+		 *  warning / disclaimer lives here, not in a row). */
+		note: string,
+		onDone: (result: SamSetupQuestionResult) => void,
+	) {
+		this.keybindings = keybindings;
+		this.options = options;
+		this.suggested = suggested;
+		this.title = title;
+		this.note = note;
+		this.onDone = onDone;
+		const idx = options.findIndex((o) => o.value === suggested);
+		this.cursor = idx >= 0 ? idx : 0;
+	}
+
+	render(width: number): string[] {
+		const lines: string[] = [
+			"─".repeat(Math.max(width, 1)),
+			`  ${this.title}`,
+			``,
+			`  ${this.note}`,
+			``,
+		];
+		for (let i = 0; i < this.options.length; i++) {
+			const o = this.options[i];
+			lines.push(`    ${i === this.cursor ? ">" : " "}${o.value === this.suggested ? "✓ " : "  "}${o.label}`);
+		}
+		lines.push("");
+		lines.push(
+			`  ${formatKeyHint(this.keybindings, SAM_UI_KEYS.confirm)} to select · ` +
+				`${formatKeyHint(this.keybindings, SAM_UI_KEYS.cancel)} to skip (no change)`,
+		);
+		return lines;
+	}
+
+	handleInput(data: string): void {
+		if (this.closed) return;
+		const kb = this.keybindings;
+		if (kb.matches(data, SAM_UI_KEYS.up)) {
+			this.cursor = (this.cursor + this.options.length - 1) % this.options.length;
+		} else if (kb.matches(data, SAM_UI_KEYS.down)) {
+			this.cursor = (this.cursor + 1) % this.options.length;
+		} else if (kb.matches(data, SAM_UI_KEYS.cancel)) {
+			this.closed = true;
+			this.onDone({ kind: "cancel" });
+		} else if (kb.matches(data, SAM_UI_KEYS.confirm)) {
+			this.closed = true;
+			this.onDone({ kind: "select", value: this.options[this.cursor].value });
+		}
+	}
+
+	/** Mouse wheel — same handling as the other components (the overlay
+	 *  hosting reaches it via pi's alt-screen mouse dispatch). */
+	handleMouse(event: { type: string; wheelDelta?: number }): { handled: true } | undefined {
+		if (this.closed || event.type !== "wheel") return undefined;
+		const delta = event.wheelDelta ?? 0;
+		if (!Number.isFinite(delta) || delta === 0) return undefined;
+		this.cursor = Math.max(0, Math.min(this.options.length - 1, this.cursor + delta));
+		return { handled: true };
+	}
+
+	invalidate(): void {
+		/* stateless render — nothing cached */
+	}
+}

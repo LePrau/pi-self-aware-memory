@@ -3,6 +3,12 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.60 — 2026-12-04
+
+- feature: the `/sam setup` guided dialog (the WISHLIST setup dialogue, v1): walks the key settings one by one — the audit speed/quality trade (fast = no model audits, self-correcting = the default audits, or each of the three audit settings individually), the low-context fit (only below a 64k context window: warns the window may be too small to run SAM properly and offers auto-calculated `pressureHeadroom` + `retireChars` values, or each entered manually), and the auto context cleanup (`foldAfterClose` `auto` with the interrupted-turn disclaimer, or a mode of your choice); the settings the answers set are listed and applied only on agreement (persist + in-session, the audit-depth switch via its ledger entry)
+- non-TUI modes: no dialog — the current window + the computed suggestion are printed (scriptable via `/sam settings <dial> <value>`); the TUI completion list and the `/sam` usage line name the command
+- the option VALUES are the pinned contract (test/setup.test.ts, 14 tests); the user-facing wording is deliberately unpinned (tweakable without pin updates)
+
 ## v0.0.59 — 2026-12-04
 
 - fix: pre-check noise cut — facts are filtered before searching (duplicates collapse, `file X` is owned by `file X:N`, line refs like `x.cpp:89/90` are no longer read as test counts, test counts without a named log are dropped); every claim that cannot be cheaply checked (versions, dates, exit codes, gates, sizes, session ids, approximate line refs) collapses into ONE `further candidates detected …` line with a false-positive disclaimer; all file misses fold into one line (first 10 names); unit refs resolve from the SAM ledger, positive-only

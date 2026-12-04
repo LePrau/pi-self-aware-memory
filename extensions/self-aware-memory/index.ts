@@ -265,6 +265,7 @@ import {
 	decideNudge,
 	envInt,
 	type FoldOfferFacts, // v0.0.50 (Paul 2026-11-20): the close-result fold offer
+	type FoldAfterCloseMode, // v0.0.60: the /sam setup manual-(c) mode answer
 	foldOfferForClose,
 	autoFoldDue,
 	materializeReset,
@@ -390,10 +391,20 @@ import {
 import {
 	SamEnumSelector,
 	SamSettingsMenu,
+	SamSetupQuestion,
 	type SamEnumSelectorResult,
 	type SamSettingsMenuRow,
 	type SamSettingsMenuResult,
+	type SamSetupOption,
+	type SamSetupQuestionResult,
 } from "../../src/settings-ui.ts";
+import {
+	setupSuggestion,
+	setupSettingsFromDecisions,
+	type SamCalmAuditDepth,
+	type SetupDecisions,
+	type SetupFacts,
+} from "../../src/setup.ts"; // v0.0.60 (2026-12-04): the /sam setup dialog's pure engine
 import {
 	SamReportView,
 	buildReportBoard,
@@ -6544,6 +6555,305 @@ async function editSamDialInTui(ctx: ExtensionCommandContext, def: SamDialDef): 
 /** `/sam settings [dial] [value]` — TUI: menu / direct editor; non-TUI:
  * static table / single-dial status; every mode: `<dial> <value>` PERSISTs.
  * (The value form is the scriptable surface — pi commands take args, not input.) */
+/* ── /sam setup (v0.0.60, 2026-12-04 — Paul's draft): the guided dialog ──
+ *
+ * Walks the key settings one by one, each question answered with a small
+ * set of OPTIONS (the option VALUES are the engine contract — pinned in
+ * test/setup.test.ts; the user-facing WORDING below is deliberately NOT
+ * pinned — Paul, 2026-12-04: it must stay tweakable without pin updates):
+ *   (a) the audit speed/quality trade — fast | self-correcting | manual |
+ *       no-change;
+ *   (b) the low-context fit — asked ONLY when the model's context window
+ *       is below 64k and known: the auto-calculated pressureHeadroom +
+ *       retireChars suggestion, with the "might not be enough context to
+ *       run SAM properly" warning;
+ *   (c) the auto context cleanup — auto | no-change | manual (the
+ *       foldAfterClose dial), with the interrupted-turn disclaimer.
+ * After the questions: the settings the decisions set are LISTED, and only
+ * the user's agreement APPLIES them (persist + in-session; the auditDepth
+ * in-session switch rides a ledger entry — exactly what `/sam depth`
+ * does). Cancel at any point ends the dialog — nothing is applied (the
+ * agreement step is the only commit point; the "no-change" option is the
+ * way to skip a question and continue).
+ */
+
+/** The question (a) wording — the values ride the engine (src/setup.ts). */
+const SETUP_Q_A_TITLE = "SAM setup (1 of 3) — audit speed vs. quality";
+const SETUP_Q_A_NOTE =
+	"Fast: the close settles on the deterministic pre-checks only — no model audit (auditDepth none, audit upgrades off). " +
+	"Self-correcting: closed units are checked by a model audit — the default behaviour (auditDepth auto, calm-zone medium, upgrades on).";
+const SETUP_Q_A_OPTIONS: readonly SamSetupOption[] = [
+	{ value: "fast", label: "fast — no model audits (the close settles on the pre-checks only)" },
+	{ value: "self-correcting", label: "self-correcting — the default model audits" },
+	{ value: "manual", label: "set manually — choose each of the three audit settings" },
+	{ value: "no-change", label: "no change — leave the audit settings as they are" },
+];
+const SETUP_Q_A_DEFAULT = "self-correcting";
+
+/** The (a) manual sub-questions — the three audit settings. */
+const SETUP_Q_A_DEPTH_TITLE = "SAM setup (1a) — audit depth";
+const SETUP_Q_A_DEPTH_NOTE =
+	"how thoroughly each closed unit is checked — auto (pressure-driven: light in the pressure band, the calm-zone depth below it) · light (one turn, no tool calls) · medium (quick contradiction check) · full (thorough) · none (pre-checks only, no model audit)";
+const SETUP_Q_A_DEPTH_OPTIONS: readonly SamSetupOption[] = [
+	{ value: "auto", label: "auto — the default (pressure-driven)" },
+	{ value: "light", label: "light — one turn, no tool calls" },
+	{ value: "medium", label: "medium — quick contradiction check" },
+	{ value: "full", label: "full — thorough" },
+	{ value: "none", label: "none — no model audit (the close settles on the pre-checks)" },
+];
+const SETUP_Q_A_CALM_TITLE = "SAM setup (1b) — calm-zone audit depth";
+const SETUP_Q_A_CALM_NOTE = "the depth `auto` uses while the context is far below the compaction line";
+const SETUP_Q_A_CALM_OPTIONS: readonly SamSetupOption[] = [
+	{ value: "light", label: "light" },
+	{ value: "medium", label: "medium — the default" },
+	{ value: "full", label: "full" },
+];
+const SETUP_Q_A_UPGRADE_TITLE = "SAM setup (1c) — audit upgrades";
+const SETUP_Q_A_UPGRADE_NOTE =
+	"whether a close or re-audit may run ABOVE the effective audit depth — off: such requests are refused (a depth at or below the setting always passes)";
+const SETUP_Q_A_UPGRADE_OPTIONS: readonly SamSetupOption[] = [
+	{ value: "on", label: "on — the default" },
+	{ value: "off", label: "off — refuse audits above the setting" },
+];
+
+/** The question (b) wording — the note is built at run time (it carries
+ *  the window size + the suggested values). */
+const SETUP_Q_B_TITLE = "SAM setup (2 of 3) — fit the context-pressure settings to your window";
+const SETUP_Q_B_OPTIONS: readonly SamSetupOption[] = [
+	{ value: "apply-suggested", label: "apply the suggested values (shown below)" },
+	{ value: "no-change", label: "no change — leave both dials as they are" },
+	{ value: "manual", label: "set manually — enter each value" },
+];
+const SETUP_Q_B_DEFAULT = "apply-suggested";
+
+/** The question (c) wording. */
+const SETUP_Q_C_TITLE = "SAM setup (3 of 3) — auto context cleanup";
+const SETUP_Q_C_NOTE =
+	"Auto: SAM folds itself after each settled close (foldAfterClose auto) — note: a fold INTERRUPTS the current model turn, and an interrupted turn may degrade the work. " +
+	"No change: the fold offer stays as it is (the default `half` offers a fold after a close past 50% of the window).";
+const SETUP_Q_C_OPTIONS: readonly SamSetupOption[] = [
+	{ value: "auto", label: "auto — SAM folds itself after each settled close" },
+	{ value: "no-change", label: "no change — keep the fold offer as it is" },
+	{ value: "manual", label: "set manually — choose the fold-after-close mode" },
+];
+const SETUP_Q_C_DEFAULT = "no-change";
+const SETUP_Q_C_MODE_TITLE = "SAM setup (3a) — fold-after-close mode";
+const SETUP_Q_C_MODE_NOTE =
+	"where the fold offer appears in the close result — off (never) · band (the close landed in the pressure band) · half (past 50% of the window — the default) · always (every compactable close) · auto (no offer — SAM folds itself after the close)";
+const SETUP_Q_C_MODE_OPTIONS: readonly SamSetupOption[] = [
+	{ value: "off", label: "off — never" },
+	{ value: "band", label: "band — the close landed in the pressure band" },
+	{ value: "half", label: "half — past 50% of the window (the default)" },
+	{ value: "always", label: "always — every compactable close" },
+	{ value: "auto", label: "auto — no offer, SAM folds itself after the close" },
+];
+
+/** One setup question — the bottom-anchored full-width overlay hosting
+ *  (the same as `/sam settings`; the wheel reaches it via pi's alt-screen
+ *  mouse dispatch). */
+async function askSetupQuestion(
+	ctx: ExtensionCommandContext,
+	title: string,
+	note: string,
+	options: readonly SamSetupOption[],
+	suggested: string,
+): Promise<SamSetupQuestionResult> {
+	return ctx.ui.custom<SamSetupQuestionResult>(
+		(_tui, _theme, keybindings, done) => new SamSetupQuestion(keybindings, options, suggested, title, note, done),
+		{ overlay: true, overlayOptions: { width: "100%", anchor: "bottom-left" } },
+	);
+}
+
+/** The dialog's ruler facts (F3: one ruler — pi's context-usage window
+ *  first, the model config's window as fallback; unknown ⇒ null ⇒ question
+ *  (b) is skipped, the engine never fabricates a ruler). The reserve is pi's
+ *  DEPLOYED compaction value (the live settings, the built-in default when
+ *  undeployed — the same read the governor uses). */
+function setupFactsOf(ctx: ExtensionCommandContext): SetupFacts {
+	const usageWindow = ctx.getContextUsage()?.contextWindow;
+	const modelWindow = modelInfo(ctx)?.contextWindow;
+	const window =
+		typeof usageWindow === "number" && Number.isFinite(usageWindow) && usageWindow > 0
+			? Math.floor(usageWindow)
+			: typeof modelWindow === "number" && Number.isFinite(modelWindow) && modelWindow > 0
+				? Math.floor(modelWindow)
+				: null;
+	const reserve = deployedCompactionTokens().reserveTokens ?? PI_DEFAULT_RESERVE_TOKENS;
+	return { window, reserve };
+}
+
+async function samSetupCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<void> {
+	if (ctx.mode !== "tui") {
+		// Non-TUI: the guided dialog needs the TUI — print the facts + the
+		// computed suggestion (scriptable via `/sam settings <dial> <value>`).
+		const facts = setupFactsOf(ctx);
+		const s = setupSuggestion(facts);
+		const lines = [
+			"sam: setup — the guided dialog needs the TUI (run /sam setup in a terminal session)",
+			`  current model: ${modelRefOf(ctx) ?? "(unknown)"} · window: ${facts.window === null ? "unknown" : `${facts.window} tokens`}`,
+		];
+		if (s.lowContext) {
+			lines.push(
+				`  suggested for your window: pressureHeadroom = ${s.pressureHeadroom}, retireChars = ${s.retireChars} (set them with /sam settings <dial> <value>)`,
+			);
+		}
+		emit(ctx, lines.join("\n"));
+		return;
+	}
+
+	const facts = setupFactsOf(ctx);
+	const suggestion = setupSuggestion(facts);
+	const decisions: SetupDecisions = {
+		a: "no-change",
+		b: suggestion.lowContext ? "no-change" : "skipped",
+		c: "no-change",
+	};
+	const cancelled = (): void => {
+		emit(ctx, "sam: setup cancelled (nothing changed — the agreement step is the only apply point)");
+	};
+
+	// Question (a) — the audit trade
+	const aRes = await askSetupQuestion(ctx, SETUP_Q_A_TITLE, SETUP_Q_A_NOTE, SETUP_Q_A_OPTIONS, SETUP_Q_A_DEFAULT);
+	if (aRes.kind === "cancel") {
+		cancelled();
+		return;
+	}
+	decisions.a = aRes.value as SetupDecisions["a"]; // the options carry exactly the engine values
+	if (decisions.a === "manual") {
+		const dRes = await askSetupQuestion(ctx, SETUP_Q_A_DEPTH_TITLE, SETUP_Q_A_DEPTH_NOTE, SETUP_Q_A_DEPTH_OPTIONS, "auto");
+		if (dRes.kind === "cancel") {
+			cancelled();
+			return;
+		}
+		decisions.aDepth = dRes.value as SamAuditDepth;
+		if (decisions.aDepth === "auto") {
+			const cRes = await askSetupQuestion(ctx, SETUP_Q_A_CALM_TITLE, SETUP_Q_A_CALM_NOTE, SETUP_Q_A_CALM_OPTIONS, "medium");
+			if (cRes.kind === "cancel") {
+				cancelled();
+				return;
+			}
+			decisions.aCalm = cRes.value as SamCalmAuditDepth;
+		}
+		const uRes = await askSetupQuestion(ctx, SETUP_Q_A_UPGRADE_TITLE, SETUP_Q_A_UPGRADE_NOTE, SETUP_Q_A_UPGRADE_OPTIONS, "on");
+		if (uRes.kind === "cancel") {
+			cancelled();
+			return;
+		}
+		decisions.aAllowUpgrade = uRes.value === "on";
+	}
+
+	// Question (b) — the low-context fit (only below 64k, window known)
+	if (suggestion.lowContext) {
+		const bRes = await askSetupQuestion(
+			ctx,
+			SETUP_Q_B_TITLE,
+			`your window is ${facts.window} tokens — that might not be enough context to run SAM properly. ` +
+				`suggested: pressureHeadroom = ${suggestion.pressureHeadroom} (tokens), retireChars = ${suggestion.retireChars} (chars)`,
+			SETUP_Q_B_OPTIONS,
+			SETUP_Q_B_DEFAULT,
+		);
+		if (bRes.kind === "cancel") {
+			cancelled();
+			return;
+		}
+		decisions.b = bRes.value as SetupDecisions["b"];
+		if (decisions.b === "apply-suggested") {
+			decisions.bHeadroom = suggestion.pressureHeadroom ?? undefined;
+			decisions.bRetireChars = suggestion.retireChars ?? undefined;
+		} else if (decisions.b === "manual") {
+			for (const key of ["pressureHeadroom", "retireChars"] as const) {
+				const def = dialDef(key)!;
+				const st = dialStatus(key, process.env);
+				const input = await ctx.ui.editor(
+					`SAM setup — ${def.menuLabel} (${key}) — current: ${formatDialValue(def, st.value)}\nEnter a value (empty = no change for this dial):`,
+						String(st.value),
+				);
+				if (input === undefined) {
+					cancelled();
+					return;
+				}
+				const text = input.trim();
+				if (text === "") continue; // empty = no change for this dial
+				const parsed = parseSamDialText(def, text);
+				if ("error" in parsed) {
+					emit(ctx, `sam: setup: ${def.menuLabel} (${key}): ${parsed.error}`, "error");
+					return;
+				}
+				if (typeof parsed.value !== "number") continue; // "clear"/release ⇒ no change for this dial
+				if (key === "pressureHeadroom") decisions.bHeadroom = parsed.value;
+				else decisions.bRetireChars = parsed.value;
+			}
+		}
+	}
+
+	// Question (c) — the auto context cleanup
+	const cRes = await askSetupQuestion(ctx, SETUP_Q_C_TITLE, SETUP_Q_C_NOTE, SETUP_Q_C_OPTIONS, SETUP_Q_C_DEFAULT);
+	if (cRes.kind === "cancel") {
+		cancelled();
+		return;
+	}
+	decisions.c = cRes.value as SetupDecisions["c"];
+	if (decisions.c === "manual") {
+		const mRes = await askSetupQuestion(
+			ctx,
+			SETUP_Q_C_MODE_TITLE,
+			SETUP_Q_C_MODE_NOTE,
+			SETUP_Q_C_MODE_OPTIONS,
+			String(dialStatus("foldAfterClose", process.env).value),
+		);
+		if (mRes.kind === "cancel") {
+			cancelled();
+			return;
+		}
+		decisions.cMode = mRes.value as FoldAfterCloseMode;
+	}
+
+	// The agreement step — the list of the settings the decisions set, then
+	// apply only on agreement (persist + in-session).
+	const settings = setupSettingsFromDecisions(decisions);
+	const entries = Object.entries(settings) as [string, SamDialValue][];
+	if (entries.length === 0) {
+		emit(ctx, "sam: setup — nothing to change (all answers kept the settings as they are)");
+		return;
+	}
+	const list = ["sam: setup — these settings will be set:"];
+	for (const [key, value] of entries) {
+		const def = dialDef(key)!;
+		list.push(`  ${def.menuLabel} (${key}) = ${formatDialValue(def, value)}${value === def.default() ? " (its default — the saved key is cleared)" : ""}`);
+	}
+	emit(ctx, list.join("\n")); // the list the agreement step refers to
+	const agree = await askSetupQuestion(ctx, "SAM setup — apply?", "what is listed above will be saved to settings.json AND applied in this session", [
+		{ value: "yes", label: "yes — apply" },
+		{ value: "no", label: "no — keep the current settings" },
+	], "yes");
+	if (agree.kind === "cancel" || agree.value !== "yes") {
+		emit(ctx, "sam: setup — not applied (nothing changed)");
+		return;
+	}
+	let applied = 0;
+	for (const [key, value] of entries) {
+		const p = persistSamSetting(key, value);
+		if (!p.ok) {
+			emit(ctx, `sam: setup: persist FAILED for ${key}: ${p.error}`, "error");
+			continue;
+		}
+		if (key === "auditDepth") {
+			// the in-session switch rides a ledger entry (exactly what `/sam depth` does — the in-session layer for the depth dial)
+			pi.appendEntry(SAM_LEDGER_CUSTOM_TYPE, { v: 1, kind: "depth", depth: value as SamAuditDepth, ts: Date.now() });
+		} else {
+			setInSession(key, value);
+		}
+		applied++;
+	}
+	applySamSettingsInTui(ctx); // the status bar tracks the change at once
+	emit(
+		ctx,
+		applied === entries.length
+			? `sam: setup — ${applied} setting(s) saved to settings.json and applied in this session`
+			: `sam: setup — ${applied}/${entries.length} setting(s) applied (see the failures above)`,
+	);
+}
+
 async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext, rest: string[]): Promise<void> {
 	void pi;
 	const target = rest[0];
@@ -6819,6 +7129,14 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 					emit(ctx, out.text);
 					return;
 				}
+				if (head === "setup") {
+					// v0.0.60 (2026-12-04, Paul's draft): the guided setup dialog —
+					// walks the key settings one by one (the audit trade, the
+					// low-context fit, the auto context cleanup), lists what the
+					// decisions set, and applies on agreement only.
+					await samSetupCommand(pi, ctx);
+					return;
+				}
 				if (head === "settings") {
 					// v0.0.20 (2026-10-23, Paul's wish): the SAM settings menu —
 					// pi's /settings is hardcoded (no extension API), so SAM
@@ -6827,7 +7145,7 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 					await samSettingsCommand(pi, ctx, rest);
 					return;
 				}
-				emit(ctx, `sam: unknown subcommand '${head}' — /sam · /sam goal · report · undo · fold <n> · resolve <n> · reaudit <n> (v4, closed-unsettled unit) · retrieve <id> [span=index | entry=<k> [from=<n>] | \"exact text\"] · settings [dial] [value]`, "error");
+				emit(ctx, `sam: unknown subcommand '${head}' — /sam · /sam goal · report · setup (the guided dialog) · depth <m> · undo · fold <n> · resolve <n> · reaudit <n> (v4, closed-unsettled unit) · retrieve <id> [span=index | entry=<k> [from=<n>] | \"exact text\"] · settings [dial] [value]`, "error");
 			} catch (err) {
 				// F1 fail-open: the status surface must never take a session down.
 				emit(ctx, `sam: internal error (no state changed): ${err instanceof Error ? err.message : String(err)}`, "error");
