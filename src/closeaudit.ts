@@ -64,6 +64,16 @@ export function stubStageRefusalText(reason: StubStageReason, why: string): stri
 	return `close_unit refused (summary child failed: ${reason}) — ${why}. Nothing was recorded; call close_unit again to retry.`;
 }
 
+/**
+ * json-stream--audit branch: the session customType for the audit child's
+ * FIRST-request KV stamp (the live `--mode json` telemetry — usage + first
+ * thinking block). Custom entries are NOT session branch points (they carry
+ * no id/branch — the ledger.ts rule), so this rides the main session
+ * exactly like `sam/version`: one entry per audited close, retrieval via
+ * the session file.
+ */
+export const SAM_AUDIT_KV_CUSTOM_TYPE = "sam/audit-kv";
+
 export const CLOSE_AUDIT_DEFER_REASONS = [
 	"prepare-spawn-failed",
 	"prepare-exit-failed",
@@ -305,7 +315,20 @@ export function replayToolLoadout(systemMessages: readonly SystemToolDeltas[]): 
 	return names;
 }
 
-export function auditChildArgs(cli: string, baseArgs: readonly string[], forkFile: string, instruction: string, modelRef?: string, toolsRef?: readonly string[]): string[] {
+/**
+ * json-stream--audit branch: `mode` — the child's OUTPUT mode. "print" is
+ * the historical shape (stdout = the reply text; the verdict is read from
+ * the fork file, stdout is diagnostic). "json" = pi's JSONL event stream
+ * on stdout (docs/json.md) — the parent parses it LIVE (see
+ * src/auditstream.ts): the first response's usage (the cold/warm KV state
+ * of the audit) and the first thinking block, no fork-file polling for
+ * them. The verdict validation stays fork-file-based in both modes (v4
+ * plan §2.3 — unchanged). `--mode` is always stripped from the inherited
+ * base args (CHILD_STRIP_FLAGS), so the pin here is the only source.
+ * The prompt stays `-p <instruction>`: pi's parser (cli/args.ts) pushes
+ * the `-p` value into `messages[]`, exactly as the positional form does.
+ */
+export function auditChildArgs(cli: string, baseArgs: readonly string[], forkFile: string, instruction: string, modelRef?: string, toolsRef?: readonly string[], mode: "print" | "json" = "print"): string[] {
 	const stripped = stripIncompatibleArgs(baseArgs);
 	if (!stripped.includes("--session")) stripped.push("--session", forkFile);
 	if (modelRef !== undefined && modelRef !== "") {
@@ -318,6 +341,7 @@ export function auditChildArgs(cli: string, baseArgs: readonly string[], forkFil
 	if (toolsRef !== undefined && toolsRef.length > 0) {
 		stripped.push("--tools", toolsRef.join(","));
 	}
+	if (mode === "json") stripped.push("--mode", "json");
 	return [cli, ...stripped, "-p", instruction];
 }
 
@@ -718,39 +742,44 @@ export function classifyReCloseStubless(view: ReCloseView): ReCloseClass {
 
 /* ── the one-line toolResults (v4-plan §1/§3 step 7; §14 shape) ─────────── */
 
+// json-stream--audit branch: `kvWarn` — the audit child's FIRST-request KV
+// state, from the live `--mode json` stream (src/auditstream.ts). COLD
+// only (a cold first request = full prefill — the warning Paul asked for
+//); warm/unknown ride the `sam/audit-kv` ledger entry, not the line.
+// One line, short (the one-line toolResult invariant holds).
 export type CloseAuditLine =
-	| { unitId: number; form: "verified"; retrievalId: string; stubLines: number; stubChars: number; overrideHint?: string }
-	| { unitId: number; form: "corrections"; corrections: string; retrievalId: string; stubLines: number; stubChars: number; overrideHint?: string }
-	// D8 (2026-10-02): the light audit (near the fold) — delivered, not verified.
-	// v0.0.11 (2026-10-17): `depth` — NYV is now reachable at every depth (full's
-	// honest weakest rung, Paul), and the retry affordance names the right lever
-	// per depth (an "upgrade to medium" is not an upgrade from full).
-	| { unitId: number; form: "notYetVerified"; note: string; depth: "light" | "medium" | "full" | "none"; retrievalId: string; stubLines: number; stubChars: number; overrideHint?: string }
-	// MEDIUM AUDIT TIER (2026-10-17): the PLAUSIBLE rung — nothing in the
-	// session contradicts the stub; cheaply checkable claims are verified,
-	// the rest stand plausibility-level (per-fact `plausible:` markers in the
-	// sections). The upgrade lever (depth: "full") stays named.
-	| { unitId: number; form: "plausible"; note: string; retrievalId: string; stubLines: number; stubChars: number; overrideHint?: string }
-	// D9 (2026-10-02): the audit-failure hatch — the settlement committed as
-	// UNVERIFIED (audit-failed); the model's summary survives, its claims
-	// carry "verify before acting"; the retry affordance (D5) stays named.
-	// v0.0.14: `overrideHint` — the "(depth override: X)" visual mark (request A,
-	// Paul) when the model set an explicit depth on this close.
-	| { unitId: number; form: "unverifiedAuditFailed"; reason: CloseAuditDeferReason; why: string; stubLines: number; stubChars: number; overrideHint?: string }
-	// 2026-11-27 (pre-checks-only close, auditDepth=none); 2026-11-30 (none-
-	// class verdict rework, Paul): the deterministic settlement — NO model audit
-	// ran; the stub + pre-check summary are committed as PRE-CHECKED (rung 0).
-	// A run that produced output settles PRE-CHECKED regardless of how many
-	// references resolved — `found` / `notFound` are informational (unresolvable
-	// refs, refs into other repos, and false-positives are normal, not red
-	// flags); a run that FAILED and produced no output settles UNVERIFIED
-	// instead (the unverifiedAuditFailed form, reason "precheck-failed"). A
-	// "verified" verdict never comes out of a none close (the pre-check cannot
-	// verify claim semantics — a found file may be the refutation of a "file X
-	// was deleted" claim). `noHigherSettle` = SAM_AUDIT_ALLOW_UPGRADE is off
-	// (the "no higher settle is possible" sentence replaces the upgrade
-	// affordance).
-	| { unitId: number; form: "preChecked"; retrievalId: string; found: number; notFound: number; noHigherSettle: boolean; stubLines: number; stubChars: number; overrideHint?: string };
+| { unitId: number; form: "verified"; retrievalId: string; stubLines: number; stubChars: number; overrideHint?: string; kvWarn?: string }
+| { unitId: number; form: "corrections"; corrections: string; retrievalId: string; stubLines: number; stubChars: number; overrideHint?: string; kvWarn?: string }
+// D8 (2026-10-02): the light audit (near the fold) — delivered, not verified.
+// v0.0.11 (2026-10-17): `depth` — NYV is now reachable at every depth (full's
+// honest weakest rung, Paul), and the retry affordance names the right lever
+// per depth (an "upgrade to medium" is not an upgrade from full).
+| { unitId: number; form: "notYetVerified"; note: string; depth: "light" | "medium" | "full" | "none"; retrievalId: string; stubLines: number; stubChars: number; overrideHint?: string; kvWarn?: string }
+// MEDIUM AUDIT TIER (2026-10-17): the PLAUSIBLE rung — nothing in the
+// session contradicts the stub; cheaply checkable claims are verified,
+// the rest stand plausibility-level (per-fact `plausible:` markers in the
+// sections). The upgrade lever (depth: "full") stays named.
+| { unitId: number; form: "plausible"; note: string; retrievalId: string; stubLines: number; stubChars: number; overrideHint?: string; kvWarn?: string }
+// D9 (2026-10-02): the audit-failure hatch — the settlement committed as
+// UNVERIFIED (audit-failed); the model's summary survives, its claims
+// carry "verify before acting"; the retry affordance (D5) stays named.
+// v0.0.14: `overrideHint` — the "(depth override: X)" visual mark (request A,
+// Paul) when the model set an explicit depth on this close.
+| { unitId: number; form: "unverifiedAuditFailed"; reason: CloseAuditDeferReason; why: string; stubLines: number; stubChars: number; overrideHint?: string; kvWarn?: string }
+// 2026-11-27 (pre-checks-only close, auditDepth=none); 2026-11-30 (none-
+// class verdict rework, Paul): the deterministic settlement — NO model audit
+// ran; the stub + pre-check summary are committed as PRE-CHECKED (rung 0).
+// A run that produced output settles PRE-CHECKED regardless of how many
+// references resolved — `found` / `notFound` are informational (unresolvable
+// refs, refs into other repos, and false-positives are normal, not red
+// flags); a run that FAILED and produced no output settles UNVERIFIED
+// instead (the unverifiedAuditFailed form, reason "precheck-failed"). A
+// "verified" verdict never comes out of a none close (the pre-check cannot
+// verify claim semantics — a found file may be the refutation of a "file X
+// was deleted" claim). `noHigherSettle` = SAM_AUDIT_ALLOW_UPGRADE is off
+// (the "no higher settle is possible" sentence replaces the upgrade
+// affordance).
+| { unitId: number; form: "preChecked"; retrievalId: string; found: number; notFound: number; noHigherSettle: boolean; stubLines: number; stubChars: number; overrideHint?: string };
 
 /** The stub's line count (Paul, 2026-10-05: "how many lines are written to
  *  close_unit, similar to the write tool" — the write tool reports "(N lines)"
@@ -799,11 +828,15 @@ export function auditProgressLine(
  */
 export function closeAuditResultLine(l: CloseAuditLine): string {
 	const hint = l.overrideHint ? ` ${l.overrideHint}` : ""; // v0.0.14 request A: " (depth override: X)"
+	// json-stream--audit: the KV warning rides the end of the line (cold only).
+	// The preChecked form carries no model audit ⇒ no KV stamp (the narrowing
+	// guard is what lets the union be read at all).
+	const kv = l.form === "preChecked" ? "" : l.kvWarn !== undefined ? ` — audit KV: ${l.kvWarn}` : "";
 	switch (l.form) {
 		case "verified":
-			return `Unit ${l.unitId} closed${hint} — audit VERIFIED (${l.retrievalId}) — stub: ${l.stubLines} line${l.stubLines === 1 ? "" : "s"} · ${l.stubChars} chars`;
+			return `Unit ${l.unitId} closed${hint} — audit VERIFIED (${l.retrievalId}) — stub: ${l.stubLines} line${l.stubLines === 1 ? "" : "s"} · ${l.stubChars} chars${kv}`;
 		case "corrections":
-			return `Unit ${l.unitId} closed${hint} — audit CORRECTIONS: ${l.corrections} (${l.retrievalId}) — stub: ${l.stubLines} line${l.stubLines === 1 ? "" : "s"} · ${l.stubChars} chars`;
+			return `Unit ${l.unitId} closed${hint} — audit CORRECTIONS: ${l.corrections} (${l.retrievalId}) — stub: ${l.stubLines} line${l.stubLines === 1 ? "" : "s"} · ${l.stubChars} chars${kv}`;
 		case "notYetVerified":
 			// Depth-aware retry affordance (v0.0.14): the depth arg is a FULL
 			// OVERRIDE (upgrades AND downgrades — v0.0.11's upgrade-only lever
@@ -815,13 +848,13 @@ export function closeAuditResultLine(l: CloseAuditLine): string {
 				: l.depth === "medium"
 					? `To upgrade to a full audit, call close_unit again with the same stub and depth: 'full' (thorough); to settle cheaply, depth: 'light' (or run /sam reaudit ${l.unitId}).`
 					: `To upgrade, call close_unit again with the same stub and depth: 'medium' (quick check) or 'full' (thorough) (or run /sam reaudit ${l.unitId}).`;
-			return `Unit ${l.unitId} closed${hint} — audit NOT-YET-VERIFIED: ${l.note} (${l.retrievalId}). Unmarked claims are not yet verified — verify them before acting. ${retry} — stub: ${l.stubLines} line${l.stubLines === 1 ? "" : "s"} · ${l.stubChars} chars`;
+			return `Unit ${l.unitId} closed${hint} — audit NOT-YET-VERIFIED: ${l.note} (${l.retrievalId}). Unmarked claims are not yet verified — verify them before acting. ${retry} — stub: ${l.stubLines} line${l.stubLines === 1 ? "" : "s"} · ${l.stubChars} chars${kv}`;
 		case "plausible": {
 			const note = l.note === "" ? "" : `: ${l.note}`;
-			return `Unit ${l.unitId} closed${hint} — audit PLAUSIBLE${note} (${l.retrievalId}). No contradiction observed on the quick check; cheaply checkable claims are verified, the rest stand plausibility-level (plausible: markers). To upgrade to a full audit, call close_unit again with the same stub and depth: 'full' (or run /sam reaudit ${l.unitId}). — stub: ${l.stubLines} line${l.stubLines === 1 ? "" : "s"} · ${l.stubChars} chars`;
+			return `Unit ${l.unitId} closed${hint} — audit PLAUSIBLE${note} (${l.retrievalId}). No contradiction observed on the quick check; cheaply checkable claims are verified, the rest stand plausibility-level (plausible: markers). To upgrade to a full audit, call close_unit again with the same stub and depth: 'full' (or run /sam reaudit ${l.unitId}). — stub: ${l.stubLines} line${l.stubLines === 1 ? "" : "s"} · ${l.stubChars} chars${kv}`;
 		}
 		case "unverifiedAuditFailed":
-			return `Unit ${l.unitId} closed${hint} — audit UNVERIFIED (audit-failed: ${l.why}; ${l.reason}). The close and its summary are committed — the summary is UNVERIFIED: verify its claims before acting. To re-audit, call close_unit again with the same stub — depth: 'full' (thorough), 'medium' (quick check), or 'light' (settle cheaply) (or run /sam reaudit ${l.unitId}). — stub: ${l.stubLines} line${l.stubLines === 1 ? "" : "s"} · ${l.stubChars} chars`;
+			return `Unit ${l.unitId} closed${hint} — audit UNVERIFIED (audit-failed: ${l.why}; ${l.reason}). The close and its summary are committed — the summary is UNVERIFIED: verify its claims before acting. To re-audit, call close_unit again with the same stub — depth: 'full' (thorough), 'medium' (quick check), or 'light' (settle cheaply) (or run /sam reaudit ${l.unitId}). — stub: ${l.stubLines} line${l.stubLines === 1 ? "" : "s"} · ${l.stubChars} chars${kv}`;
 		case "preChecked": {
 			// 2026-11-27: the pre-checks-only close (auditDepth=none) — the
 			// deterministic settlement committed as PRE-CHECKED (rung 0; any

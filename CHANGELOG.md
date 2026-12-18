@@ -3,6 +3,12 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.61 — 2026-12-18
+
+- feature: the audit child's LIVE backchannel — the child runs with `--mode json` and the parent parses its JSONL event stream as it flows (no fork-file polling): the first model request's exact KV state (cacheRead/cacheWrite/input/output) is known the moment the first response completes, a COLD first request (cacheRead=0 — the full-prefill regime measured on Qube 2026-12-18) fires a live error line and the close result line ends `— audit KV: COLD (cacheRead=0, input=N) — full prefill`, the first thinking block is banked (4 KB cap), and each `toolcall_end` updates the in-flight progress line (the fork-file poll stays as fallback); the full stamp (cold OR warm, model, provider, duration, stream health) is banked in a `sam/audit-kv` session ledger entry on every path after the child ran — abort, timeout, exit failure and verdict failure included; the fork file remains the verdict source (v4-plan §2.3, unchanged)
+- fail-open by design: non-JSON lines are counted, never thrown; all-zero usage is `unknown`, never `cold` (providers may report zero until completion); stream callback errors never break the close
+- fix: the setup test no longer reads the live agent-dir settings — `PI_CODING_AGENT_DIR` pinned to a fresh empty temp dir, so a live pi session writing the shared `settings.json` (in-place non-atomic write, measured in pi source) can no longer transiently make the test's D2 read unreadable and add a conservative notify line (measured: one gate combo per run, on a different pi version each time, 2026-12-18)
+
 ## v0.0.60 — 2026-12-04
 
 - feature: the `/sam setup` guided dialog (the WISHLIST setup dialogue, v1): walks the key settings one by one — the audit speed/quality trade (fast = no model audits, self-correcting = the default audits, or each of the three audit settings individually), the low-context fit (only below a 64k context window: warns the window may be too small to run SAM properly and offers auto-calculated `pressureHeadroom` + `retireChars` values, or each entered manually), and the auto context cleanup (`foldAfterClose` `auto` with the interrupted-turn disclaimer, or a mode of your choice); the settings the answers set are listed and applied only on agreement (persist + in-session, the audit-depth switch via its ledger entry)

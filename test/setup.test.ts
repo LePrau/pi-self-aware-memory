@@ -106,6 +106,15 @@ async function load(pi: FakeSetupPi, ctx: Record<string, unknown>, settingsFile:
 	resetSamSettingsForTest();
 	delete process.env["SAM_SETTINGS_JSON"];
 	process.env["SAM_SETTINGS_PATH"] = settingsFile;
+	// The session_start D2 coexistence check reads the REAL agent-dir settings
+	// (getAgentDir()/settings.json — homedir-based by default). On a machine
+	// where pi actually runs, a live session can write that file while the test
+	// reads it: the transient unreadable read flips D2 to its conservative
+	// posture and emits an extra notify line (measured, Barricade gate
+	// 2026-12-18: "settings unreadable — assuming a foreign folder" appeared
+	// in one combo per run, on a different pi version each time). Pin the seam
+	// to a fresh empty temp dir: ENOENT ⇒ no foreign folder ⇒ deterministic.
+	process.env["PI_CODING_AGENT_DIR"] = fs.mkdtempSync(join(tmpdir(), "sam-setup-agentdir-"));
 	const listeners = new Map<string, ((e: unknown, c: unknown) => unknown)[]>();
 	const api = {
 		registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) => pi.commands.set(name, def),

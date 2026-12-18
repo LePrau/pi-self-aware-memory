@@ -246,7 +246,12 @@ import {
 	auditCeilingOf, // 2026-11-27: the depth ceiling of the effective audit-depth setting
 	DEPTH_RANK, // 2026-11-27: the ordered depth rung (none < light < medium < full)
 	auditUpgradeRefusalText, // 2026-11-27: the over-ceiling refusal line (refuse, don't clamp)
+	SAM_AUDIT_KV_CUSTOM_TYPE, // json-stream--audit: the live first-request KV stamp customType
 } from "../../src/closeaudit.ts";
+import { createAuditStream, // json-stream--audit: the audit child's LIVE `--mode json` event stream
+	kvStateOf,
+	kvColdText, // json-stream--audit: the cold KV stamp text for the close result line
+} from "../../src/auditstream.ts";
 import { modelTurnOpen } from "../../src/turn-gate.ts"; // 2026-11-06: the settled-model gate
 import {
 	NUDGE_LEDGER_CUSTOM_TYPE,
@@ -2128,7 +2133,7 @@ function retrieveContent(
 export interface CloseAuditRunner {
 	run(
 		args: string[],
-		opts: { timeoutMs: number; label: string; signal?: AbortSignal | undefined; /** the child's env (default: childEnv — SAM_NUDGE=off; D10-A: BOTH children run in the MAIN agent dir) */ env?: Record<string, string | undefined> },
+		opts: { timeoutMs: number; label: string; signal?: AbortSignal | undefined; /** the child's env (default: childEnv — SAM_NUDGE=off; D10-A: BOTH children run in the MAIN agent dir) */ env?: Record<string, string | undefined>; /** json-stream--audit: each COMPLETE line of the child's stdout, live (the `--mode json` JSONL stream — one event per line; a final unterminated line is flushed at exit) */ onEvent?: (line: string) => void },
 	): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>;
 }
 
@@ -2283,8 +2288,26 @@ const defaultCloseAuditRunner: CloseAuditRunner = {
 			}
 			let out = "";
 			let errText = "";
+			// json-stream--audit: COMPLETE lines only go to the live onEvent callback
+			// (pi's `--mode json` stream is JSONL — one event per line). A trailing
+			// partial line is held until its newline arrives; a final unterminated
+			// line is flushed in finish(). A callback error never breaks the run.
+			let pendingLine = "";
 			child.stdout?.on("data", (d) => {
 				out += String(d);
+				if (opts.onEvent === undefined) return;
+				const text = pendingLine + String(d);
+				const nl = text.lastIndexOf("\n");
+				pendingLine = nl === -1 ? text : text.slice(nl + 1);
+				if (nl === -1) return;
+				for (const line of text.slice(0, nl).split("\n")) {
+					if (line === "") continue;
+					try {
+						opts.onEvent(line);
+					} catch {
+						/* fail-open */
+					}
+				}
 			});
 			child.stderr?.on("data", (d) => {
 				errText += String(d);
@@ -2312,6 +2335,15 @@ const defaultCloseAuditRunner: CloseAuditRunner = {
 			const finish = (payload: { code: number | null; stdout: string; stderr: string }) => {
 				clearTimeout(timer);
 				if (opts.signal !== undefined) opts.signal.removeEventListener("abort", onAbort);
+				if (pendingLine !== "" && opts.onEvent !== undefined) {
+					const last = pendingLine;
+					pendingLine = "";
+					try {
+						opts.onEvent(last);
+					} catch {
+						/* fail-open */
+					}
+				}
 				resolve({ ...payload, timedOut });
 			};
 			// v0.0.25 fix (2026-10-26, the prepare handoff regression): the
@@ -4955,11 +4987,14 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 	): Promise<{ ok: boolean; line: CloseAuditLine }> {
 		// D9: every failure path commits the hatch settlement on the way out
 		// (the one-liner below stays the model-facing truth).
-		const defer = (reason: CloseAuditDeferReason, why: string): { ok: boolean; line: CloseAuditLine } => {
+		// json-stream--audit: the optional third arg is the live first-request KV
+		// stamp text (cold only) — it rides the UNVERIFIED (audit-failed) line so
+		// the cold signal survives an audit failure too.
+		const defer = (reason: CloseAuditDeferReason, why: string, kvWarn?: string): { ok: boolean; line: CloseAuditLine } => {
 			commitWeakAudit(pi, ctx, unit.unitId, unit.stub, reason, why, unit.span);
 			return {
 				ok: false,
-				line: { unitId: unit.unitId, form: "unverifiedAuditFailed", reason, why, stubLines: stubLineCount(unit.stub), stubChars: stubCharCount(unit.stub), overrideHint: depthOverrideHint(decision) || undefined },
+				line: { unitId: unit.unitId, form: "unverifiedAuditFailed", reason, why, stubLines: stubLineCount(unit.stub), stubChars: stubCharCount(unit.stub), overrideHint: depthOverrideHint(decision) || undefined, ...(kvWarn !== undefined ? { kvWarn } : {}) },
 			};
 		};
 		const mainFile = ctx.sessionManager.getSessionFile?.();
@@ -5095,11 +5130,53 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 			}, CHILD_PROGRESS_POLL_MS);
 		}
 		let audit: { code: number | null; stdout: string; stderr: string; timedOut: boolean };
+		// json-stream--audit branch: the audit child runs with `--mode json` —
+		// pi's JSONL event stream on stdout, parsed LIVE by the stream below
+		// (no fork-file polling for the KV state / first thinking; the fork
+		// file stays the source of the VERDICT — v4-plan §2.3, unchanged). The
+		// close line warns on a COLD first request (a full prefill — the
+		// 2026-12-18 investigation's measured Qube failure); the stamp (cold
+		// OR warm) is banked in the sam/audit-kv ledger entry on every path
+		// after the child ran. Fail-open: a stream callback error never breaks
+		// the close.
+		const kvStream = createAuditStream({
+			onFirstUsage: (kv) => {
+				if (kvStateOf(kv) !== "cold") return;
+				try {
+					emit(ctx, `sam: audit u${unit.unitId} — first request KV COLD (cacheRead=0, input=${kv.input ?? "?"}) — the audit child did a full prefill (prompt/tools divergence or eviction — the stamp is in the sam/audit-kv ledger entry)`, "error");
+				} catch {
+					/* fail-open */
+				}
+			},
+			onToolCall: () => {
+				// 2026-10-27 wishlist: the live in-flight line carries the child's
+				// tool-call count — now fed from the LIVE stream (the fork-file
+				// poll above stays as the fallback for anything the stream misses).
+				if (onProgress === undefined) return;
+				try {
+					const n = kvStream.telemetry.toolCalls;
+					if (n !== progressLast) {
+						progressLast = n;
+						onProgress(auditProgressLine(decision, unit.stub, n));
+					}
+				} catch {
+					/* fail-open */
+				}
+			},
+		});
 		try {
-			audit = await closeAuditRunner.run(auditChildArgs(cli, baseArgs, handoff.forkFile, instruction, modelRefOf(ctx), parentToolLoadoutOf(ctx)), {
+			audit = await closeAuditRunner.run(auditChildArgs(cli, baseArgs, handoff.forkFile, instruction, modelRefOf(ctx), parentToolLoadoutOf(ctx), "json"), {
 				timeoutMs,
 				label: `close-audit-u${unit.unitId}`,
 				signal,
+				// json-stream--audit: each complete stdout line → the live stream.
+				onEvent: (line) => {
+					try {
+						kvStream.handleLine(line);
+					} catch {
+						/* fail-open */
+					}
+				},
 				// v0.0.11 (2026-10-17, Paul): stamp the SPAWN time into the audit child's
 				// env — the child-side SAM arms its one-shot deadline nudge at 50 % of the
 				// budget it reads from SAM_AUDIT_TIMEOUT_MS. The prepare child (the other
@@ -5128,13 +5205,47 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				}
 			}
 		}
-		if (signal?.aborted) return defer("audit-aborted", "the session was interrupted during the audit");
+		// json-stream--audit: bank the first-request KV stamp BEFORE any defer —
+		// if the first response completed before a kill/abort, the stamp exists
+		// and is the operator's data (F1 honesty: record what the child actually
+		// did). Cold OR warm — the ledger entry is the chronic-detection record;
+		// the close line warns on cold only.
+		const kv = kvStream.telemetry.firstAssistantUsage;
+		const kvWarn = kv !== undefined && kvStateOf(kv) === "cold" ? kvColdText(kv) : undefined;
+		if (kv !== undefined) {
+			try {
+				pi.appendEntry(SAM_AUDIT_KV_CUSTOM_TYPE, {
+					v: 1,
+					kind: "audit-kv",
+					unitId: unit.unitId,
+					ts: Date.now(),
+					state: kvStateOf(kv),
+					input: kv.input,
+					output: kv.output,
+					cacheRead: kv.cacheRead,
+					cacheWrite: kv.cacheWrite,
+					reasoning: kv.reasoning,
+					totalTokens: kv.totalTokens,
+					durationMs: kv.durationMs,
+					model: kv.model,
+					provider: kv.provider,
+					eventsSeen: kvStream.telemetry.eventsSeen,
+					nonJsonLines: kvStream.telemetry.nonJsonLines,
+					toolCalls: kvStream.telemetry.toolCalls,
+					firstThinkingChars: kvStream.telemetry.firstThinking !== undefined ? kvStream.telemetry.firstThinking.length : 0,
+					firstThinking: kvStream.telemetry.firstThinking, // capped at AUDIT_KV_THINKING_CAP_CHARS (4 KB)
+				});
+			} catch (err) {
+				console.error(`sam: audit-kv ledger entry failed for unit ${unit.unitId} (${err instanceof Error ? err.message : String(err)}) — the close is unaffected`);
+			}
+		}
+		if (signal?.aborted) return defer("audit-aborted", "the session was interrupted during the audit", kvWarn);
 		if (audit.timedOut) {
 			// v0.0.14: the message carries the EFFECTIVE budget (the per-depth dial may have set it).
-			return defer("audit-timeout", `the audit child outlived its ${timeoutMs} ms audit budget (child output: ${childDiagnosticDetail(audit.stdout, audit.stderr) || "no output"})`);
+			return defer("audit-timeout", `the audit child outlived its ${timeoutMs} ms audit budget (child output: ${childDiagnosticDetail(audit.stdout, audit.stderr) || "no output"})`, kvWarn);
 		}
 		if (audit.code !== 0) {
-			return defer("audit-exit-failed", `the audit child exited ${audit.code} (child output: ${childDiagnosticDetail(audit.stdout, audit.stderr) || "no output"})`);
+			return defer("audit-exit-failed", `the audit child exited ${audit.code} (child output: ${childDiagnosticDetail(audit.stdout, audit.stderr) || "no output"})`, kvWarn);
 		}
 
 		// (6) validate from the FORK FILE (pure, file-based — v4-plan §2.3).
@@ -5151,9 +5262,9 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 			// WHY the audit failed; wording = pins, the F-12 pins below).
 			const cls = missingAuditReplyClass(turn?.lastAssistantStopReason);
 			if (cls === "audit-reply-truncated(length)") {
-				return defer(cls, "the audit child's last turn ended stopReason=length with no reply text — the per-request output budget ran out on a thinking-only turn (a budget limit, not a transport/pipe defect)");
+				return defer(cls, "the audit child's last turn ended stopReason=length with no reply text — the per-request output budget ran out on a thinking-only turn (a budget limit, not a transport/pipe defect)", kvWarn);
 			}
-			return defer("reply-missing", "the fork file carries no clean audit reply for this unit (nothing settled)");
+			return defer("reply-missing", "the fork file carries no clean audit reply for this unit (nothing settled)", kvWarn);
 		}
 		const parse = parseBranchAuditReply(turn.replyText);
 			// D8: the accepted line-1 contract is depth-bound (pinned). v0.0.11
@@ -5181,10 +5292,10 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 						: decision.depth === "medium"
 							? "VERIFIED / PLAUSIBLE / CORRECTIONS / NOT-YET-VERIFIED"
 							: "VERIFIED / PLAUSIBLE / CORRECTIONS / NOT-YET-VERIFIED";
-				return defer("reply-unparseable", `line 1 of the audit reply is not the ${decision.depth}-depth verdict contract (${contract})`);
+				return defer("reply-unparseable", `line 1 of the audit reply is not the ${decision.depth}-depth verdict contract (${contract})`, kvWarn);
 			}
 		const record = buildSettlementRecord(unit.unitId, handoff.forkFile, turn.replyId, turn.replyText, undefined, undefined, closePrechecksSection(unit.unitId));
-		if (record === undefined) return defer("reply-unparseable", "the settlement record could not be built (no reply id)");
+		if (record === undefined) return defer("reply-unparseable", "the settlement record could not be built (no reply id)", kvWarn);
 
 		// (7) stage (multi-slot FIFO; a re-audit REPLACES this unit's item).
 		const item: CloseAuditStagedItem = {
@@ -5237,14 +5348,17 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 			state.closeAuditStaged = state.closeAuditStaged.filter((x) => x.unitId !== item.unitId);
 		}
 
+		// json-stream--audit: the live first-request KV stamp rides the success
+		// line too (cold only — a cold first request is the warning Paul asked
+		// for; warm/unknown ride the ledger entry).
 		const line: CloseAuditLine =
 			parse.verdict.class === "VERIFIED"
-				? { unitId: unit.unitId, form: "verified", retrievalId: record.retrievalId, stubLines: stubLineCount(unit.stub), stubChars: stubCharCount(unit.stub), overrideHint: depthOverrideHint(decision) || undefined }
+				? { unitId: unit.unitId, form: "verified", retrievalId: record.retrievalId, stubLines: stubLineCount(unit.stub), stubChars: stubCharCount(unit.stub), overrideHint: depthOverrideHint(decision) || undefined, kvWarn }
 				: parse.verdict.class === "CORRECTIONS"
-					? { unitId: unit.unitId, form: "corrections", corrections: parse.verdict.corrections ?? "", retrievalId: record.retrievalId, stubLines: stubLineCount(unit.stub), stubChars: stubCharCount(unit.stub), overrideHint: depthOverrideHint(decision) || undefined }
+					? { unitId: unit.unitId, form: "corrections", corrections: parse.verdict.corrections ?? "", retrievalId: record.retrievalId, stubLines: stubLineCount(unit.stub), stubChars: stubCharCount(unit.stub), overrideHint: depthOverrideHint(decision) || undefined, kvWarn }
 					: parse.verdict.class === "PLAUSIBLE"
-						? { unitId: unit.unitId, form: "plausible", note: parse.verdict.note ?? "", retrievalId: record.retrievalId, stubLines: stubLineCount(unit.stub), stubChars: stubCharCount(unit.stub), overrideHint: depthOverrideHint(decision) || undefined }
-						: { unitId: unit.unitId, form: "notYetVerified", note: record.sections["NOT-YET-VERIFIED"] ?? "", depth: decision.depth, retrievalId: record.retrievalId, stubLines: stubLineCount(unit.stub), stubChars: stubCharCount(unit.stub), overrideHint: depthOverrideHint(decision) || undefined };
+						? { unitId: unit.unitId, form: "plausible", note: parse.verdict.note ?? "", retrievalId: record.retrievalId, stubLines: stubLineCount(unit.stub), stubChars: stubCharCount(unit.stub), overrideHint: depthOverrideHint(decision) || undefined, kvWarn }
+						: { unitId: unit.unitId, form: "notYetVerified", note: record.sections["NOT-YET-VERIFIED"] ?? "", depth: decision.depth, retrievalId: record.retrievalId, stubLines: stubLineCount(unit.stub), stubChars: stubCharCount(unit.stub), overrideHint: depthOverrideHint(decision) || undefined, kvWarn };
 		return { ok: true, line };
 		} catch (err) {
 			const detail = err instanceof Error ? err.message : String(err);

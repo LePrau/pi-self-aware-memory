@@ -780,6 +780,35 @@ test("v0.0.54 auditChildArgs: toolsRef pins --tools <csv> (replacing any inherit
 	assert.deepEqual(e, ["/cli", "--session", "/sessions/fork.jsonl", "--model", "prov/m", "--tools", "read,bash,close_unit", "-p", "INSTR"], "modelRef and toolsRef compose; inherited --model AND --tools are replaced");
 });
 
+test("json-stream--audit auditChildArgs: mode 'json' pins --mode json before -p; default stays print; an inherited --mode is stripped first (CHILD_STRIP_FLAGS)", () => {
+	const a = auditChildArgs("/cli", [], "/sessions/fork.jsonl", "INSTR");
+	assert.deepEqual(a, ["/cli", "--session", "/sessions/fork.jsonl", "-p", "INSTR"], "default mode ⇒ no --mode flag (print, the historical shape)");
+	const b = auditChildArgs("/cli", [], "/sessions/fork.jsonl", "INSTR", undefined, undefined, "json");
+	assert.deepEqual(b, ["/cli", "--session", "/sessions/fork.jsonl", "--mode", "json", "-p", "INSTR"], "json mode pins --mode json before -p");
+	const c = auditChildArgs("/cli", ["--mode", "rpc", "--session", "x"], "/sessions/fork.jsonl", "INSTR", undefined, undefined, "json");
+	assert.deepEqual(c, ["/cli", "--session", "/sessions/fork.jsonl", "--mode", "json", "-p", "INSTR"], "an inherited --mode is stripped, then re-pinned");
+	const d = auditChildArgs("/cli", ["--model", "m"], "/sessions/fork.jsonl", "INSTR", "prov/m", ["read", "bash"], "json");
+	assert.deepEqual(d, ["/cli", "--session", "/sessions/fork.jsonl", "--model", "prov/m", "--tools", "read,bash", "--mode", "json", "-p", "INSTR"], "composes with modelRef and toolsRef");
+});
+
+import { SAM_AUDIT_KV_CUSTOM_TYPE } from "../src/closeaudit.ts";
+
+test("json-stream--audit: SAM_AUDIT_KV_CUSTOM_TYPE is the session customType for the live KV stamp", () => {
+	assert.equal(SAM_AUDIT_KV_CUSTOM_TYPE, "sam/audit-kv");
+});
+
+test("json-stream--audit closeAuditResultLine: the KV warning rides the end of the line (cold only; absent stays clean)", () => {
+	const base = { unitId: 42, form: "verified" as const, retrievalId: "abc123def456", stubLines: 3, stubChars: 210 };
+	const cold = `COLD (cacheRead=0, input=76351) — full prefill`;
+	const withWarn = closeAuditResultLine({ ...base, kvWarn: cold });
+	assert.ok(withWarn.endsWith(` — audit KV: ${cold}`), `the cold stamp appends: ${withWarn}`);
+	assert.equal(withWarn.split("\n").length, 1, "the one-line invariant holds");
+	const plain = closeAuditResultLine(base);
+	assert.ok(!plain.includes("audit KV"), "no stamp ⇒ no KV text");
+	const failed = closeAuditResultLine({ unitId: 7, form: "unverifiedAuditFailed", reason: "audit-timeout" as const, why: "budget", stubLines: 1, stubChars: 10, kvWarn: cold });
+	assert.ok(failed.endsWith(` — audit KV: ${cold}`), "the audit-failed line carries the cold stamp too");
+});
+
 import { unitRefLedgerLine } from "../src/closeaudit.ts";
 
 test("v0.0.59 unitRefLedgerLine: a unit ref resolves from the ledger — settled (verdict + retrieval id), closed-not-settled, or unknown (undefined)", () => {
