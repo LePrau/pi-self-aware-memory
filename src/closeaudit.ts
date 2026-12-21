@@ -279,30 +279,30 @@ export interface SystemToolDeltas {
 	toolsRemoved?: readonly { name: string }[];
 }
 
-/** v0.0.54: the tool loadout replayed from a session's system messages —
- * `toolsAdded` minus `toolsRemoved`, applied in entry order (pi's
- * SystemMessage contract: "replaying every system message in order yields
- * the current prompt and tools"). Names come back in first-add order.
- * TOTAL: never throws on partial deltas. */
+/** v0.0.61: the tool loadout replayed from a session's system messages — an
+ * exact mirror of pi's canonical `getCurrentTools` (@earendil-works/pi-ai
+ * transcript.js, verified identical in 1.7.0/1.8.0/1.9.1/1.10.0): per message,
+ * `toolsRemoved` FIRST (Map.delete), then `toolsAdded` (Map.set) — and a
+ * delete+set MOVES the tool to the END of the iteration order.
+ * Why the order matters (measured 2026-12-21): pi's `getToolStateChanges`
+ * emits "a changed definition ... a removal followed by an addition", so a
+ * single message carrying both `+X` and `-X` is a RE-REGISTRATION where the
+ * tool STAYS active. The pre-v0.0.61 replay applied added-first/removed-after
+ * and dropped every re-registered tool from the pin — 8 of 39 tools on the
+ * live main session (host_bash, qube_bash, 6 camoufox) — so every pinned audit
+ * child started with those removed, its prompt diverged at the tools section,
+ * LCP broke and each audit re-prefilled cold (~4 min) while evicting the main
+ * session's KV. Names come back in pi's replay order (re-registrations at the
+ * tail), which is also the order the child's `--tools` activation follows.
+ * TOTAL: never throws on partial deltas (deleting an absent name is a no-op,
+ * a re-add simply overwrites). */
 export function replayToolLoadout(systemMessages: readonly SystemToolDeltas[]): string[] {
-	const names: string[] = [];
-	const seen = new Set<string>();
+	const tools = new Map<string, true>();
 	for (const m of systemMessages) {
-		for (const t of m.toolsAdded ?? []) {
-			if (!seen.has(t.name)) {
-				seen.add(t.name);
-				names.push(t.name);
-			}
-		}
-		for (const t of m.toolsRemoved ?? []) {
-			const i = names.indexOf(t.name);
-			if (i !== -1) {
-				names.splice(i, 1);
-				seen.delete(t.name);
-			}
-		}
+		for (const t of m.toolsRemoved ?? []) tools.delete(t.name);
+		for (const t of m.toolsAdded ?? []) tools.set(t.name, true);
 	}
-	return names;
+	return [...tools.keys()];
 }
 
 export function auditChildArgs(cli: string, baseArgs: readonly string[], forkFile: string, instruction: string, modelRef?: string, toolsRef?: readonly string[]): string[] {

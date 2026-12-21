@@ -3,6 +3,10 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.61 — 2026-12-21
+
+- fix: the audit/stub child `--tools` pin no longer drops re-registered tools — `replayToolLoadout` applied each system message's deltas added-first/removed-after, while pi's canonical `getCurrentTools` is removed-first with Map move-to-tail semantics; every `+X -X` re-registration ("a changed definition is a removal followed by an addition") therefore lost the tool from the pin — measured 2026-12-21 on the live main session: 8 of 39 tools missing, every audit child's prompt diverged at the tools section (LCP 0) and re-prefilled cold (~4 min), evicting the parent's KV. The replay now mirrors `getCurrentTools` exactly (removed-first via Map.delete, then added via Map.set ⇒ re-registrations move to the tail); regression tests incl. the same-message re-registration case and a fixture from the real 32-message pattern (replays to pi's exact 39-tool order)
+
 ## v0.0.60 — 2026-12-04
 
 - feature: the `/sam setup` guided dialog (the WISHLIST setup dialogue, v1): walks the key settings one by one — the audit speed/quality trade (fast = no model audits, self-correcting = the default audits, or each of the three audit settings individually), the low-context fit (only below a 64k context window: warns the window may be too small to run SAM properly and offers auto-calculated `pressureHeadroom` + `retireChars` values, or each entered manually), and the auto context cleanup (`foldAfterClose` `auto` with the interrupted-turn disclaimer, or a mode of your choice); the settings the answers set are listed and applied only on agreement (persist + in-session, the audit-depth switch via its ledger entry)
