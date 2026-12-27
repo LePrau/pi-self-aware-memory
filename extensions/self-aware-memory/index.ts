@@ -81,7 +81,7 @@ import type {
 	ToolExecutionUpdateEvent,
 	TurnStartEvent, // Option 2 (WISHLIST 2026-11-20): the held D7 nudge's release point
 } from "@earendil-works/pi-coding-agent";
-import { readFileSync, writeFileSync, mkdirSync, readdirSync,existsSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, readdirSync,existsSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { spawn } from "node:child_process";
@@ -196,6 +196,17 @@ import {
 	type RetireLedgerEntry,
 	type AutoRetireAction,
 } from "../../src/retire.ts";
+import {
+	parseCleanupAge,
+	foldIdOfTombstoneName,
+	buildCleanupReport,
+	selectTombstonesForDeletion,
+	formatBytes,
+	renderCleanupReport,
+	renderCleanupConfirm,
+	type CleanupSelection,
+	type TombstoneFile,
+} from "../../src/cleanup.ts"; // v0.0.62: /sam cleanup (tombstone age dialogue)
 import { RETIRE_UNITS_TOOL, UNRETIRE_TOOL, retireAckText, retireRefuseText, unretireAckText, auditDeadlineNudgeText } from "../../src/protocol.ts"; // v5 RETIRE (2026-10-06, Paul) + v0.0.11 deadline nudge
 import {
 	prepareChildArgs,
@@ -6682,6 +6693,145 @@ function setupFactsOf(ctx: ExtensionCommandContext): SetupFacts {
 	return { window, reserve };
 }
 
+/** v0.0.62: the fold ids still referenced by a LIVE (non-retired) unit of
+ *  this session — the keep-set for the cleanup selection. A tombstone is
+ *  kept when its owning unit (the orphan record's unitId) is live AND at
+ *  least one live unit's stub references it (the `uN` token — the same
+ *  shape as precheck-parse's unit ref). Unmapped folds (no orphan / pre-
+ *  2026-10-16 orphans without a unitId) are NOT kept — no live session
+ *  points at them. Zero tombstone content is read.
+ */
+function cleanupKeepFoldIds(ctx: ExtensionCommandContext, ledger: SamLedger): Set<string> {
+	const retired = retiredStates(ledger.retirements);
+	const liveUnits = ledger.units.filter((u) => !retired.has(u.unitId));
+	const referenced = new Set<number>();
+	for (const u of liveUnits) {
+		for (const m of u.stub.matchAll(/\bu(\d{1,3})\b/g)) referenced.add(Number(m[1]));
+	}
+	const foldToUnit = new Map<string, number>();
+	for (const e of currentBranch(ctx)) {
+		if (e.kind !== "custom" || e.customType !== SAM_LEDGER_CUSTOM_TYPE) continue;
+		const d = e.data as Partial<SamOrphanRecord> | undefined;
+		if (d?.kind !== "orphan" || typeof d.foldId !== "string" || typeof d.unitId !== "number") continue;
+		foldToUnit.set(d.foldId, d.unitId);
+	}
+	const keep = new Set<string>();
+	for (const [foldId, unitId] of foldToUnit) {
+		if (!retired.has(unitId) && referenced.has(unitId)) keep.add(foldId);
+	}
+	return keep;
+}
+
+/** v0.0.62 (2026-12-27, Paul: "first iteration only as manual command", scope:
+ *  TOMBSTONES — the old child session files come later): the manual
+ *  `/sam cleanup` command. The TUI gets the age dialogue (select → confirm →
+ *  delete); non-TUI prints the report + usage (no dialog, the /sam setup
+ *  convention). Only sam-tombstones/tombstone-*.jsonl files are ever
+ *  deleted; mains, fork children, the live session and the ledger are
+ *  untouched.
+ */
+async function samCleanupCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<void> {
+	const now = Date.now();
+	const dir = join(ctx.sessionManager.getSessionDir(), "sam-tombstones");
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		emit(ctx, "sam: cleanup — no sam-tombstones/ in this session dir (no folds yet) — nothing to clean up");
+		return;
+	}
+	const files: TombstoneFile[] = [];
+	for (const name of names) {
+		const foldId = foldIdOfTombstoneName(name);
+		if (foldId === undefined) continue; // never anything but tombstone-*.jsonl
+		try {
+			const st = statSync(join(dir, name));
+			files.push({ name, foldId, bytes: st.size, mtimeMs: st.mtimeMs });
+		} catch {
+			/* raced delete or unreadable — skip */
+		}
+	}
+	if (files.length === 0) {
+		emit(ctx, "sam: cleanup — no tombstone files in this session dir — nothing to clean up");
+		return;
+	}
+	const keepFoldIds = cleanupKeepFoldIds(ctx, state.ledger);
+	const report = buildCleanupReport(files, now);
+	const preSel = selectTombstonesForDeletion(files, { days: 14, all: false }, now, keepFoldIds);
+	const refBytes = preSel.keptReferenced.reduce((n, f) => n + f.bytes, 0);
+	const reportLines = renderCleanupReport(report, now, preSel.keptReferenced.length, refBytes);
+	if (ctx.mode !== "tui") {
+		// Non-TUI: the age dialogue needs the TUI — print the facts (scriptable).
+		emit(
+			ctx,
+			[
+				...reportLines,
+				"  (run /sam cleanup in a TUI session — the age-range dialogue needs the terminal; nothing was deleted)",
+			].join("\n"),
+		);
+		return;
+	}
+	emit(ctx, reportLines.join("\n"));
+	// The age-range dialogue (pi's native dialogs — no custom component needed).
+	const OPTIONS = [
+		"14d, unreferenced by live units (default)",
+		"7d, unreferenced by live units",
+		"30d, unreferenced by live units",
+		"90d, unreferenced by live units",
+		"all tombstones",
+		"custom minimum age…",
+	];
+	const choice = await ctx.ui.select("/sam cleanup — which tombstones to delete? (Esc cancels)", OPTIONS);
+	if (choice === undefined) {
+		emit(ctx, "sam: cleanup — cancelled, nothing deleted");
+		return;
+	}
+	let selection: CleanupSelection | undefined;
+	if (choice.startsWith("all")) selection = { days: 0, all: true };
+	else if (choice === "custom minimum age…") {
+		for (let attempt = 0; attempt < 3 && selection === undefined; attempt++) {
+			const spec = await ctx.ui.input("Minimum age — e.g. 45d, 120h, 2w, bare days, or all");
+			if (spec === undefined) break;
+			const parsed = parseCleanupAge(spec);
+			if ("error" in parsed) emit(ctx, `sam: cleanup: ${parsed.error}`, "error");
+			else selection = parsed;
+		}
+	} else {
+		selection = { days: Number(choice.slice(0, 2)), all: false };
+	}
+	if (selection === undefined) {
+		emit(ctx, "sam: cleanup — cancelled, nothing deleted");
+		return;
+	}
+	const sel = selectTombstonesForDeletion(files, selection, now, keepFoldIds);
+	if (sel.toDelete.length === 0) {
+		emit(ctx, `sam: cleanup — nothing matches that choice (${sel.kept.length} kept, of which ${sel.keptReferenced.length} still referenced by live units) — nothing deleted`);
+		return;
+	}
+	const confirm = renderCleanupConfirm(sel.toDelete, now);
+	const ok = await ctx.ui.confirm(confirm.title, confirm.message);
+	if (!ok) {
+		emit(ctx, "sam: cleanup — confirmed NO, nothing deleted");
+		return;
+	}
+	let deleted = 0;
+	let freed = 0;
+	const failed: string[] = [];
+	for (const f of sel.toDelete) {
+		try {
+			unlinkSync(join(dir, f.name));
+			deleted += 1;
+			freed += f.bytes;
+		} catch {
+			failed.push(f.name);
+		}
+	}
+	const keptTotal = files.length - deleted;
+	const keptBytes = files.reduce((n, f) => n + f.bytes, 0) - freed;
+	emit(ctx, `sam: cleanup — deleted ${deleted} tombstone(s) (${formatBytes(freed)} freed); ${keptTotal} kept (${formatBytes(keptBytes)})`);
+	if (failed.length > 0) emit(ctx, `sam: cleanup: ${failed.length} file(s) could not be deleted: ${failed.join(", ")}`, "error");
+}
+
 async function samSetupCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<void> {
 	if (ctx.mode !== "tui") {
 		// Non-TUI: the guided dialog needs the TUI — print the facts + the
@@ -7129,6 +7279,14 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 					emit(ctx, out.text);
 					return;
 				}
+				if (head === "cleanup") {
+					// v0.0.62 (2026-12-27, Paul): the manual tombstone cleanup —
+					// the TUI gets the age-range dialogue (select → confirm →
+					// delete), non-TUI prints the report. Tombstones only in
+					// this iteration (the old child session files come later).
+					await samCleanupCommand(pi, ctx);
+					return;
+				}
 				if (head === "setup") {
 					// v0.0.60 (2026-12-04, Paul's draft): the guided setup dialog —
 					// walks the key settings one by one (the audit trade, the
@@ -7145,7 +7303,7 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 					await samSettingsCommand(pi, ctx, rest);
 					return;
 				}
-				emit(ctx, `sam: unknown subcommand '${head}' — /sam · /sam goal · report · setup (the guided dialog) · depth <m> · undo · fold <n> · resolve <n> · reaudit <n> (v4, closed-unsettled unit) · retrieve <id> [span=index | entry=<k> [from=<n>] | \"exact text\"] · settings [dial] [value]`, "error");
+				emit(ctx, `sam: unknown subcommand '${head}' — /sam · /sam goal · report · cleanup (the tombstone age dialogue) · setup (the guided dialog) · depth <m> · undo · fold <n> · resolve <n> · reaudit <n> (v4, closed-unsettled unit) · retrieve <id> [span=index | entry=<k> [from=<n>] | \"exact text\"] · settings [dial] [value]`, "error");
 			} catch (err) {
 				// F1 fail-open: the status surface must never take a session down.
 				emit(ctx, `sam: internal error (no state changed): ${err instanceof Error ? err.message : String(err)}`, "error");

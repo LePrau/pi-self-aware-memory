@@ -3,6 +3,10 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.62 — 2026-12-27
+
+- feature: the manual `/sam cleanup` command (first iteration — tombstones only, the old SAM child session files come later): the TUI gets an age-range dialogue (options: 14d/7d/30d/90d unreferenced-by-live-units, "all tombstones", custom age such as 45d/120h/2w) that shows the scan first (count, bytes, age buckets, how many are still referenced by a live unit), then asks for the exact file count + bytes before deleting on confirm; only `sam-tombstones/tombstone-*.jsonl` files are ever deleted — mains, fork children, the live session and the ledger are untouched (settlement lines survive; a deleted tombstone's `sam_retrieve` is a clean not-found). Non-TUI prints the report, no dialog. Live-reference keep-set = folds whose orphan unit is non-retired and still named in a live unit's stub (in-memory ledger only — zero tombstone content read)
+
 ## v0.0.61 — 2026-12-21
 
 - fix: the audit/stub child `--tools` pin no longer drops re-registered tools — `replayToolLoadout` applied each system message's deltas added-first/removed-after, while pi's canonical `getCurrentTools` is removed-first with Map move-to-tail semantics; every `+X -X` re-registration ("a changed definition is a removal followed by an addition") therefore lost the tool from the pin — measured 2026-12-21 on the live main session: 8 of 39 tools missing, every audit child's prompt diverged at the tools section (LCP 0) and re-prefilled cold (~4 min), evicting the parent's KV. The replay now mirrors `getCurrentTools` exactly (removed-first via Map.delete, then added via Map.set ⇒ re-registrations move to the tail); regression tests incl. the same-message re-registration case and a fixture from the real 32-message pattern (replays to pi's exact 39-tool order)
