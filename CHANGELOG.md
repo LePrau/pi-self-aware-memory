@@ -5,7 +5,7 @@ Root causes, design decisions, and details: `git log` in this repo and the READM
 
 ## v0.0.63 — 2026-12-29
 
-- feature: the `sam-fold-ack` now reports how much headroom a `fold_now` actually bought (WISHLIST #2): the freed token amount rides whenever the exact post-fold estimate is known, and — when the model window is known — the post-fold usage as a window percentage ("≈ 21,000 tokens (≈ 11% of the 200,000-token window)"), so the model learns where it stands after folding and folds more readily at high usage; degenerate windows never fabricate a percentage. User/native folds keep the honest retention-tail phrase (no exact estimate there)
+- feature: the `sam-fold-ack` now reports how much headroom a `fold_now` actually bought (WISHLIST #2): the freed token amount rides whenever the exact post-fold estimate is known, and — when the model window is known — the post-fold usage as a window percentage ("≈ 21,000 tokens (≈ 11% of the 200,000-token window)"), so the model learns where it stands after folding and folds more readily at high usage; degenerate windows never fabricate a percentage. User/native folds have no exact post-fold estimate, so they report the before-fold usage instead ("120,000 tokens folded (≈ 60% of the 200,000-token window)") and keep the retention-tail phrase
 
 ## v0.0.62 — 2026-12-27
 

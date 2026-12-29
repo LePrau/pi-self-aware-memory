@@ -3950,7 +3950,15 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 			pi.sendMessage(
 				{
 					customType: FOLD_ACK_CUSTOM_TYPE,
-					content: foldAckText({ origin, tokensBefore, estimatedTokensAfter: null, fromExtension: event.fromExtension }),
+					content: foldAckText({
+						origin,
+						tokensBefore,
+						estimatedTokensAfter: null,
+						fromExtension: event.fromExtension,
+						// v0.0.63 follow-up: no exact post-fold estimate on this
+						// path, but the window still reports the before-fold usage.
+						contextWindow: modelInfo(ctx)?.contextWindow ?? ctx.getContextUsage()?.contextWindow ?? null,
+					}),
 					display: true,
 				},
 				channel === "steer" ? { deliverAs: "steer" } : { triggerTurn: false },

@@ -252,6 +252,33 @@ test("foldAckText (user /compact, no estimated — the honest retention-tail phr
 	);
 });
 
+test("foldAckText (v0.0.63 follow-up — user /compact + window): the before-fold window usage rides (no exact post-fold estimate exists on this path)", () => {
+	assert.equal(
+		foldAckText({ origin: "user", tokensBefore: 120000, estimatedTokensAfter: null, fromExtension: true, contextWindow: 200000 }),
+		"[sam-fold-ack] Fold complete (the /compact command) — 120,000 tokens folded (≈ 60% of the 200,000-token window); the context now holds " +
+			"SAM's takeover summary (goal + settlement lines) + the ≤20,000-token retention tail. " +
+			"The settlement lines above are the surviving summaries; the raw span is banked (tombstone / sam_retrieve).",
+	);
+});
+
+test("foldAckText (v0.0.63 follow-up — native fold + window): the before-fold usage, rounded honestly", () => {
+	const t = foldAckText({ origin: "native", tokensBefore: 114700, estimatedTokensAfter: null, fromExtension: true, contextWindow: 200000 });
+	assert.match(t, /114,700 tokens folded \(≈ 57% of the 200,000-token window\)/);
+});
+
+test("foldAckText (v0.0.63 follow-up — before-fold over 100%): a stale/small window never renders a fake exact percentage", () => {
+	const t = foldAckText({ origin: "user", tokensBefore: 210000, estimatedTokensAfter: null, fromExtension: true, contextWindow: 200000 });
+	assert.match(t, /210,000 tokens folded \(over 100% of the 200,000-token window\)/);
+});
+
+test("foldAckText (v0.0.63 follow-up — degenerate window on user folds): no percentage, the retention-tail phrase stands", () => {
+	for (const contextWindow of [0, -5, Number.NaN, null]) {
+		const t = foldAckText({ origin: "user", tokensBefore: 120000, estimatedTokensAfter: null, fromExtension: true, contextWindow });
+		assert.ok(!t.includes("%"), `no percentage for a degenerate window (${contextWindow})`);
+		assert.match(t, /the ≤20,000-token retention tail/);
+	}
+});
+
 test("foldAckText (native fold, takeover): pi's automatic fold named, exact tokensBefore", () => {
 	assert.equal(
 		foldAckText({ origin: "native", tokensBefore: 114700, estimatedTokensAfter: null, fromExtension: true }),
