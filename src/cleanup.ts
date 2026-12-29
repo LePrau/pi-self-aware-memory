@@ -56,6 +56,20 @@ export function parseCleanupAge(spec: string): CleanupAgeParse {
 	return { days, all: false };
 }
 
+/**
+ * Map a dialogue option label to its selection. The preset labels are
+ * "<N>d, unreferenced by live units" and "all tombstones" — parse the
+ * LEADING digits only. (The v0.0.62 dialogue used `Number(label.slice(0, 2))`,
+ * which is correct for two-digit ages but NaN for "7d" — `Number("7d")` —
+ * making the 7d preset silently match nothing.)
+ */
+export function cleanupSelectionForOption(choice: string): CleanupSelection | undefined {
+	if (choice.startsWith("all")) return { days: 0, all: true };
+	const m = /^(\d+)d\b/u.exec(choice);
+	if (m === null) return undefined;
+	return { days: Number(m[1]), all: false };
+}
+
 /** The fold id carried in a tombstone file name (undefined if not one). */
 export function foldIdOfTombstoneName(name: string): string | undefined {
 	const m = /^tombstone-(.+)\.jsonl$/u.exec(name);

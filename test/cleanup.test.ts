@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 
 import {
 	parseCleanupAge,
+	cleanupSelectionForOption,
 	foldIdOfTombstoneName,
 	buildCleanupReport,
 	selectTombstonesForDeletion,
@@ -47,6 +48,19 @@ test("parseCleanupAge: errors — below the 1-day floor and garbage", () => {
 	for (const s of ["0", "0d", "12h", "1h", "0.2d", "", "  ", "x", "14x", "d14", "1.2.3d", "1d2h"]) {
 		assert.equal(typeof parseCleanupAge(s).error, "string", `expected an error for '${s}'`);
 	}
+});
+
+test("cleanupSelectionForOption: preset labels (regression: '7d' must not become NaN)", () => {
+	// The v0.0.62 dialogue used Number(label.slice(0, 2)) — "7d" → NaN →
+	// cutoff NaN → mtimeMs < NaN false for everything → the 7d preset
+	// silently matched nothing (measured live 2026-12-29).
+	assert.deepEqual(cleanupSelectionForOption("14d, unreferenced by live units (default)"), { days: 14, all: false });
+	assert.deepEqual(cleanupSelectionForOption("7d, unreferenced by live units"), { days: 7, all: false });
+	assert.deepEqual(cleanupSelectionForOption("30d, unreferenced by live units"), { days: 30, all: false });
+	assert.deepEqual(cleanupSelectionForOption("90d, unreferenced by live units"), { days: 90, all: false });
+	assert.deepEqual(cleanupSelectionForOption("all tombstones"), { days: 0, all: true });
+	assert.equal(cleanupSelectionForOption("custom minimum age…"), undefined);
+	assert.equal(cleanupSelectionForOption("garbage"), undefined);
 });
 
 test("foldIdOfTombstoneName: the naming contract", () => {

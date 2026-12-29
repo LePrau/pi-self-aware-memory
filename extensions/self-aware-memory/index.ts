@@ -198,6 +198,7 @@ import {
 } from "../../src/retire.ts";
 import {
 	parseCleanupAge,
+	cleanupSelectionForOption,
 	foldIdOfTombstoneName,
 	buildCleanupReport,
 	selectTombstonesForDeletion,
@@ -6797,7 +6798,8 @@ async function samCleanupCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext)
 			else selection = parsed;
 		}
 	} else {
-		selection = { days: Number(choice.slice(0, 2)), all: false };
+		// The preset labels — parse the leading digits ("7d" must not become NaN).
+		selection = cleanupSelectionForOption(choice);
 	}
 	if (selection === undefined) {
 		emit(ctx, "sam: cleanup — cancelled, nothing deleted");
