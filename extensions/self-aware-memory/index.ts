@@ -6063,6 +6063,9 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 									tokensBefore: pending?.tokensBefore ?? result.tokensBefore,
 									estimatedTokensAfter: estimated,
 									fromExtension: pending?.fromExtension ?? false,
+									// v0.0.63 (WISHLIST #2): the window lets the ack state
+									// the freed amount + post-fold window usage.
+									contextWindow: modelInfo(ctx)?.contextWindow ?? ctx.getContextUsage()?.contextWindow ?? null,
 								}),
 								display: true,
 							},

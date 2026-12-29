@@ -3,6 +3,10 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.63 — 2026-12-29
+
+- feature: the `sam-fold-ack` now reports how much headroom a `fold_now` actually bought (WISHLIST #2): the freed token amount rides whenever the exact post-fold estimate is known, and — when the model window is known — the post-fold usage as a window percentage ("≈ 21,000 tokens (≈ 11% of the 200,000-token window)"), so the model learns where it stands after folding and folds more readily at high usage; degenerate windows never fabricate a percentage. User/native folds keep the honest retention-tail phrase (no exact estimate there)
+
 ## v0.0.62 — 2026-12-27
 
 - feature: the manual `/sam cleanup` command (first iteration — tombstones only, the old SAM child session files come later): the TUI gets an age-range dialogue (options: 14d/7d/30d/90d unreferenced-by-live-units, "all tombstones", custom age such as 45d/120h/2w) that shows the scan first (count, bytes, age buckets, how many are still referenced by a live unit), then asks for the exact file count + bytes before deleting on confirm; only `sam-tombstones/tombstone-*.jsonl` files are ever deleted — mains, fork children, the live session and the ledger are untouched (settlement lines survive; a deleted tombstone's `sam_retrieve` is a clean not-found). Non-TUI prints the report, no dialog. Live-reference keep-set = folds whose orphan unit is non-retired and still named in a live unit's stub (in-memory ledger only — zero tombstone content read)
