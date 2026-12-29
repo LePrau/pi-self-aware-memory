@@ -1378,7 +1378,10 @@ async function settleDispatch(pi: ExtensionAPI, ctx: ExtensionContext): Promise<
 		if (problems.length > 0) {
 			// F1 + banked finding: the span drifted (resume/fork) — fail open,
 			// the raw entries are untouched (undo never wrote).
-			console.error(`sam: undo of unit ${undo.unitId} refused — ${problems.map((p) => p.detail).join("; ")}`);
+			// via emit: a raw console.error lands as stray bytes in the
+			// input row under the raw-mode TUI (see the close-audit hold
+			// notice below).
+			emit(ctx, `sam: undo of unit ${undo.unitId} refused — ${problems.map((p) => p.detail).join("; ")}`, "error");
 		} else {
 			const drafts = buildUndoDrafts(targetIds, undo.targets);
 			const record: SamUndoRecord = { v: 1, kind: "undo", unitId: undo.unitId, targets: targetIds, ts: Date.now() };
@@ -1413,7 +1416,7 @@ async function settleDispatch(pi: ExtensionAPI, ctx: ExtensionContext): Promise<
 			const item = state.closeAuditStaged.shift()!;
 			const unit = state.ledger.units.find((u) => u.unitId === item.unitId);
 			if (unit === undefined) {
-				console.error(`sam: close-audit settle refused — unknown unit ${item.unitId} (the fork file stays banked for /sam retrieve)`);
+				emit(ctx, `sam: close-audit settle refused — unknown unit ${item.unitId} (the fork file stays banked for /sam retrieve)`, "error");
 				continue;
 			}
 			// D9, re-rung 2026-10-17 (MEDIUM AUDIT TIER): a SETTLEMENT is an UPGRADE
@@ -1425,7 +1428,7 @@ async function settleDispatch(pi: ExtensionAPI, ctx: ExtensionContext): Promise<
 			// especially not supersedes === own id); only a strictly higher rung
 			// upgrades (the supersedes search below names the replaced one).
 			if (settledNow.has(item.unitId) && !canSupersede(lastSettlementStrengthFor(branch, item.unitId), item.verdict)) {
-				console.error(`sam: close-audit unit ${item.unitId} already settled on the branch (idempotence / no-upgrade skip — the staged capture is dropped, the fork file stays banked)`);
+				emit(ctx, `sam: close-audit unit ${item.unitId} already settled on the branch (idempotence / no-upgrade skip — the staged capture is dropped, the fork file stays banked)`);
 				continue;
 			}
 			const spanMessages: PlainMessage[] = [];
@@ -1462,7 +1465,7 @@ async function settleDispatch(pi: ExtensionAPI, ctx: ExtensionContext): Promise<
 			if (proof !== undefined) {
 				const rv = revalidateSpan(proof, branch);
 				if (rv.ok === false) {
-					console.error(`sam: close-audit unit ${item.unitId} span drifted since close — settlement not committed (raw span stays in view; the fork file remains banked for /sam retrieve)`);
+					emit(ctx, `sam: close-audit unit ${item.unitId} span drifted since close — settlement not committed (raw span stays in view; the fork file remains banked for /sam retrieve)`, "error");
 					continue;
 				}
 			}
@@ -1545,8 +1548,8 @@ async function settleDispatch(pi: ExtensionAPI, ctx: ExtensionContext): Promise<
 		const folded = foldedEntryIdSet(state.ledger, branch);
 		const resolution = resolveUnitSpan(branch, [nextClose], folded);
 		if (!resolution.ok) {
-			// F1: log and let the session settle; nothing is folded, nothing lost.
-			console.error(`sam: close could not be resolved (${resolution.error}) — no audit queued, raw entries stay in view`);
+			// F1: notify and let the session settle; nothing is folded, nothing lost.
+			emit(ctx, `sam: close could not be resolved (${resolution.error}) — no audit queued, raw entries stay in view`, "error");
 			// Consume the close (it cannot resolve on this branch) so it does
 			// not re-fire forever; the ledger stays honest (close record, no
 			// terminal — a /sam fold of that unit remains impossible; the raw
@@ -1593,7 +1596,11 @@ async function settleDispatch(pi: ExtensionAPI, ctx: ExtensionContext): Promise<
 		// audits; re-close with the same stub is the recovery path.)
 		if (!g.closeHoldAnnounced) {
 			g.closeHoldAnnounced = true;
-			console.error(`sam: close-audit mode — unit ${span.unitId} awaits its audit: re-close with the same stub — the close is effective, nothing is folded`);
+			// via emit (ui.notify in TUI mode): a raw console.error here
+			// lands as stray bytes at the terminal cursor — i.e. in the
+			// input row — and is repainted away on the next keystroke
+			// (measured in the "grocery list" session, 2026-12-29).
+			emit(ctx, `sam: close-audit mode — unit ${span.unitId} awaits its audit: re-close with the same stub — the close is effective, nothing is folded`);
 		}
 		return entries.length > 0 ? { entries } : undefined;
 	}
