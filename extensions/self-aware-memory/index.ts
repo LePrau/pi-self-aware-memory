@@ -403,6 +403,7 @@ import {
 	formatDialValue,
 	parseSamDialText,
 	SAM_DIALS,
+	SAM_SETTING_GROUPS,
 	type SamDialDef,
 	type SamDialValue,
 	type SamDialStatus,
@@ -6631,6 +6632,27 @@ function samSettingsRows(ctx: ExtensionCommandContext): SamSettingsMenuRow[] {
 	});
 }
 
+/** The main settings menu: the top dial (the status line, editable in
+ *  place) first, then one submenu entry per group. */
+function samSettingsMainRows(ctx: ExtensionCommandContext): SamSettingsMenuRow[] {
+	const top = samSettingsRows(ctx).filter((r) => r.top);
+	const groups: SamSettingsMenuRow[] = SAM_SETTING_GROUPS.map((g) => ({
+		key: `group:${g.name}`,
+		label: g.name,
+		valueText: "",
+		sourceText: "",
+		description: g.description,
+		group: g.name,
+		kind: "group",
+	}));
+	return [...top, ...groups];
+}
+
+/** One group's submenu: its dials, in registry order. */
+function samSettingsGroupRows(ctx: ExtensionCommandContext, group: string): SamSettingsMenuRow[] {
+	return samSettingsRows(ctx).filter((r) => !r.top && r.group === group);
+}
+
 /**
  * A settings change takes effect on the live TUI bar at once (v0.0.21/22):
  * dial on ⇒ install re-primes + re-emits (the ` audit: <depth>` suffix
@@ -7230,8 +7252,11 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		return;
 	}
 	// TUI, no target: the menu loop (rows refresh after every action so the
-	// [source] layer tracks the new state).
-	let rows = samSettingsRows(ctx);
+	// [source] layer tracks the new state). The main menu lists the top
+	// dial + one entry per group; a group entry opens its submenu (cancel
+	// goes back to the main menu).
+	let view: { level: "main" } | { level: "group"; group: string } = { level: "main" };
+	const currentRows = () => (view.level === "main" ? samSettingsMainRows(ctx) : samSettingsGroupRows(ctx, view.group));
 	for (;;) {
 		// v0.0.49+: the same bottom-anchored full-width overlay hosting as
 		// `/sam report` — the wheel reaches the menu (handleMouse); the
@@ -7240,7 +7265,7 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 			(tui, _theme, keybindings, done) =>
 				new SamSettingsMenu(
 					keybindings,
-					rows,
+					currentRows(),
 					done,
 					// the live terminal height (the report's null-guarded 40-row
 					// default covers the fake-ctx tests and terminal-less surfaces)
@@ -7251,7 +7276,17 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 				),
 			{ overlay: true, overlayOptions: { width: "100%", anchor: "bottom-left" } },
 		);
-		if (result.kind === "cancel") return;
+		if (result.kind === "cancel") {
+			if (view.level === "group") {
+				view = { level: "main" };
+				continue;
+			}
+			return;
+		}
+		if (result.kind === "open") {
+			view = { level: "group", group: result.group };
+			continue;
+		}
 		const def = dialDef(result.key);
 		if (!def) return;
 		if (result.kind === "persist") {
@@ -7269,11 +7304,9 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 					: `sam: settings: persist FAILED for ${def.key}: ${p.error}`,
 			);
 			if (p.ok) applySamSettingsInTui(ctx); // v0.0.22: the bar tracks the change at once
-			rows = samSettingsRows(ctx);
 			continue;
 		}
 		await editSamDialInTui(ctx, def);
-		rows = samSettingsRows(ctx);
 	}
 }
 

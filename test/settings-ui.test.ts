@@ -147,3 +147,26 @@ test("the settings menu: group headers render on group change; a top row renders
 	assert.ok(idx("  Audit runtime") < idx("audit stream"), "the second group gets its own header");
 	assert.ok(!lines.some((l) => l === "  main"), "no header for the top row's group");
 });
+
+test("the settings menu: a group row opens the submenu (no value rendering)", () => {
+	const rows = [
+		{ key: "statusLine", label: "context status line", valueText: "on", sourceText: "default", description: "the live context bar", top: true },
+		{ key: "group:audit", label: "audit", valueText: "", sourceText: "", description: "verbosity of self-correction", group: "audit", kind: "group" },
+		{ key: "group:runtime", label: "runtime", valueText: "", sourceText: "", description: "compatibility", group: "runtime", kind: "group" },
+	];
+	// data-aware fake (the keyId-only pressKeys can't tell down from confirm)
+	const kb = {
+		matches: (data: string, keyId: string) =>
+			(data === "down" && keyId === "tui.select.down") || (data === "enter" && keyId === "tui.select.confirm"),
+		getKeys: () => [] as readonly string[],
+	};
+	let result: unknown;
+	const menu = new SamSettingsMenu(kb, rows, (r) => { result = r; });
+	const lines = menu.render(100);
+	assert.ok(lines.some((l) => l.includes("audit ›")), "a group row renders with the submenu marker, no value/source");
+	assert.ok(!lines.some((l) => l.includes("audit: ")), "a group row has no dial-style value line");
+	menu.handleInput("down"); // → the audit group row
+	menu.handleInput("down"); // → the runtime group row
+	menu.handleInput("enter"); // confirm → open the runtime submenu
+	assert.deepStrictEqual(result, { kind: "open", group: "runtime" }, "confirm on a group row opens its submenu");
+});

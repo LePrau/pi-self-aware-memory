@@ -164,12 +164,16 @@ export interface SamSettingsMenuRow {
 	group?: string;
 	/** Renders first, above all group headers, with no header of its own. */
 	top?: boolean;
+	/** "group" rows are submenu entries: confirm/save opens the submenu
+	 *  named by `group` (no value/source rendering). */
+	kind?: "dial" | "group";
 }
 
 export type SamSettingsMenuResult =
 	| { kind: "cancel" }
 	| { kind: "edit"; key: string }
-	| { kind: "persist"; key: string };
+	| { kind: "persist"; key: string }
+	| { kind: "open"; group: string };
 
 /**
  * The `/sam settings` menu — one row per dial: label, effective value
@@ -231,10 +235,14 @@ export class SamSettingsMenu {
 		for (let i = start; i < end; i++) {
 			const r = this.rows[i];
 			const prev = i > 0 ? this.rows[i - 1] : undefined;
-			if (!r.top && r.group !== undefined && r.group !== prev?.group) {
+			if (!r.top && r.kind !== "group" && r.group !== undefined && r.group !== prev?.group) {
 				lines.push(`  ${r.group}`);
 			}
-			lines.push(`    ${i === this.cursor ? ">" : " "}${r.label}: ${r.valueText}  [${r.sourceText}]`);
+			if (r.kind === "group") {
+				lines.push(`    ${i === this.cursor ? ">" : " "}${r.label} ›`);
+			} else {
+				lines.push(`    ${i === this.cursor ? ">" : " "}${r.label}: ${r.valueText}  [${r.sourceText}]`);
+			}
 		}
 		lines.push("");
 		lines.push(`  — ${this.rows[this.cursor].description}`);
@@ -257,14 +265,16 @@ export class SamSettingsMenu {
 		} else if (kb.matches(data, SAM_UI_KEYS.cancel)) {
 			this.closed = true;
 			this.onDone({ kind: "cancel" });
-		} else if (kb.matches(data, SAM_UI_KEYS.save)) {
-			const key = this.rows[this.cursor].key;
+		} else if (kb.matches(data, SAM_UI_KEYS.save) || kb.matches(data, SAM_UI_KEYS.confirm)) {
+			const r = this.rows[this.cursor];
 			this.closed = true;
-			this.onDone({ kind: "persist", key });
-		} else if (kb.matches(data, SAM_UI_KEYS.confirm)) {
-			const key = this.rows[this.cursor].key;
-			this.closed = true;
-			this.onDone({ kind: "edit", key });
+			if (r.kind === "group") {
+				this.onDone({ kind: "open", group: r.group ?? "" });
+			} else if (kb.matches(data, SAM_UI_KEYS.save)) {
+				this.onDone({ kind: "persist", key: r.key });
+			} else {
+				this.onDone({ kind: "edit", key: r.key });
+			}
 		}
 	}
 

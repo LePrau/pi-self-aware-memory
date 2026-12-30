@@ -94,25 +94,36 @@ export interface SamDialDef {
  * and SAM_AUDIT_TIMEOUT_MAX_MS (an internal clamp constant, not a dial).
  */
 export const SAM_DIALS: readonly SamDialDef[] = [
-	{ key: "auditDepth", envKey: "SAM_AUDIT_DEPTH", kind: "enum", default: () => "auto", enumValues: ["auto", "light", "medium", "full", "none"], menuLabel: "audit depth", description: "how thoroughly each closed unit is checked (none = pre-checks only, no model audit)", group: "Audit" },
-	{ key: "allowUpgrade", envKey: "SAM_AUDIT_ALLOW_UPGRADE", kind: "onoff", default: () => true, menuLabel: "audit upgrades", description: "allow audit requests above the audit-depth setting (off = refused while set)", group: "Audit" },
-	{ key: "calmAuditDepth", envKey: "SAM_AUDIT_CALM_DEPTH", kind: "enum", default: () => "medium", enumValues: ["light", "medium", "full"], menuLabel: "calm-zone audit depth", description: "the depth auto uses while far below the compaction line", group: "Audit" },
-	{ key: "bandAuditDepth", envKey: "SAM_AUDIT_BAND_DEPTH", kind: "enum", default: () => "light", enumValues: ["light", "medium", "full"], menuLabel: "band-zone audit depth", description: "the depth auto uses close to the compaction line", group: "Audit" },
-	{ key: "auditStream", envKey: "SAM_AUDIT_STREAM", kind: "enum", default: () => "json", enumValues: ["json", "file"], menuLabel: "audit stream", description: "how the audit child reports back — json: live stream; file: fork-file poll only", group: "Audit runtime" },
-	{ key: "forkMode", envKey: "SAM_FORK_MODE", kind: "enum", default: () => "sam", enumValues: ["sam", "native"], menuLabel: "branch-audit fork mode", description: "the branch audit's child file — sam: reduced after compaction, native: pi's full fork", group: "Audit runtime" },
-	{ key: "summaryMode", envKey: "SAM_SUMMARY_MODE", kind: "enum", default: () => "main", enumValues: ["main", "fork"], menuLabel: "summary mode", description: "who writes the close summary — main: in-session (default); fork: discouraged for now", group: "Folds & summaries" },
-	{ key: "auditTimeoutMs", envKey: "SAM_AUDIT_TIMEOUT_MS", kind: "int", default: () => SAM_AUDIT_TIMEOUT_DEFAULT_MS, min: 1, ms: true, menuLabel: "audit timeout (shared)", description: "how long an audit may run (the base budget)", group: "Audit runtime" },
-	{ key: "auditTimeoutMediumMs", envKey: "SAM_AUDIT_TIMEOUT_MEDIUM_MS", kind: "int", default: () => SAM_AUDIT_TIMEOUT_DEFAULT_MS, min: 1, ms: true, timeoutFallback: true, menuLabel: "audit timeout (medium)", description: "how long a medium audit may run (falls back to the shared one)", group: "Audit runtime" },
-	{ key: "auditTimeoutFullMs", envKey: "SAM_AUDIT_TIMEOUT_FULL_MS", kind: "int", default: () => SAM_AUDIT_TIMEOUT_DEFAULT_MS, min: 1, ms: true, timeoutFallback: true, menuLabel: "audit timeout (full)", description: "how long a full audit may run (falls back to the shared one)", group: "Audit runtime" },
-	{ key: "retireChars", envKey: "SAM_RETIRE_CHARS", kind: "int", default: () => RETIRE_THRESHOLD_CHARS_DEFAULT, min: 1, menuLabel: "retire-offer threshold (chars)", description: "when you get the offer to retire old closed units", group: "Folds & summaries" },
-	{ key: "pressureHeadroom", envKey: "SAM_PRESSURE_HEADROOM", kind: "int", default: () => PRESSURE_HEADROOM_TOKENS, min: 1, menuLabel: "pressure headroom (tokens)", description: "how close to pi's compaction line counts as under pressure", group: "Pressure & nudges" },
-	{ key: "orphanKeep", envKey: "SAM_ORPHAN_KEEP", kind: "int", default: () => ORPHAN_KEEP_DEFAULT, min: 0, menuLabel: "orphan spans kept per fold", description: "how many unfinished work spans the summary keeps at a fold", group: "Folds & summaries" },
-	{ key: "nudge", envKey: "SAM_NUDGE", kind: "onoff", default: () => true, menuLabel: "nudge on context pressure", description: "the mid-session ask to checkpoint work before pressure builds", group: "Pressure & nudges" },
-	{ key: "nudgeReasoningChars", envKey: "SAM_NUDGE_REASONING_CHARS", kind: "int", default: () => DEFAULT_REASONING_CHARS, min: 1, menuLabel: "nudge reasoning floor (chars)", description: "how much thinking since the last checkpoint triggers the nudge", group: "Pressure & nudges" },
-	{ key: "nudgeReasoningCalls", envKey: "SAM_NUDGE_REASONING_CALLS", kind: "int", default: () => DEFAULT_REASONING_CALLS, min: 1, menuLabel: "nudge reasoning floor (tool calls)", description: "how many tool calls since the last checkpoint trigger the nudge", group: "Pressure & nudges" },
-	{ key: "foldAfterClose", envKey: "SAM_FOLD_AFTER_CLOSE", kind: "enum", default: () => "half", enumValues: ["off", "band", "half", "always", "auto"], menuLabel: "fold after close", description: "fold offer after a settled close — off, band, half (default), always, auto", group: "Folds & summaries" },
+	{ key: "auditDepth", envKey: "SAM_AUDIT_DEPTH", kind: "enum", default: () => "auto", enumValues: ["auto", "light", "medium", "full", "none"], menuLabel: "audit depth", description: "how thoroughly each closed unit is checked (none = pre-checks only, no model audit)", group: "audit" },
+	{ key: "allowUpgrade", envKey: "SAM_AUDIT_ALLOW_UPGRADE", kind: "onoff", default: () => true, menuLabel: "audit upgrades", description: "allow audit requests above the audit-depth setting (off = refused while set)", group: "audit" },
+	{ key: "calmAuditDepth", envKey: "SAM_AUDIT_CALM_DEPTH", kind: "enum", default: () => "medium", enumValues: ["light", "medium", "full"], menuLabel: "calm-zone audit depth", description: "the depth auto uses while far below the compaction line", group: "audit" },
+	{ key: "bandAuditDepth", envKey: "SAM_AUDIT_BAND_DEPTH", kind: "enum", default: () => "light", enumValues: ["light", "medium", "full"], menuLabel: "band-zone audit depth", description: "the depth auto uses close to the compaction line", group: "audit" },
+	{ key: "auditStream", envKey: "SAM_AUDIT_STREAM", kind: "enum", default: () => "json", enumValues: ["json", "file"], menuLabel: "audit stream", description: "how the audit child reports back — json: live stream; file: fork-file poll only", group: "runtime" },
+	{ key: "forkMode", envKey: "SAM_FORK_MODE", kind: "enum", default: () => "sam", enumValues: ["sam", "native"], menuLabel: "branch-audit fork mode", description: "the branch audit's child file — sam: reduced after compaction, native: pi's full fork", group: "runtime" },
+	{ key: "summaryMode", envKey: "SAM_SUMMARY_MODE", kind: "enum", default: () => "main", enumValues: ["main", "fork"], menuLabel: "summary mode", description: "who writes the close summary — main: in-session (default); fork: discouraged for now", group: "runtime" },
+	{ key: "auditTimeoutMs", envKey: "SAM_AUDIT_TIMEOUT_MS", kind: "int", default: () => SAM_AUDIT_TIMEOUT_DEFAULT_MS, min: 1, ms: true, menuLabel: "audit timeout (shared)", description: "how long an audit may run (the base budget)", group: "limits and timeouts" },
+	{ key: "auditTimeoutMediumMs", envKey: "SAM_AUDIT_TIMEOUT_MEDIUM_MS", kind: "int", default: () => SAM_AUDIT_TIMEOUT_DEFAULT_MS, min: 1, ms: true, timeoutFallback: true, menuLabel: "audit timeout (medium)", description: "how long a medium audit may run (falls back to the shared one)", group: "limits and timeouts" },
+	{ key: "auditTimeoutFullMs", envKey: "SAM_AUDIT_TIMEOUT_FULL_MS", kind: "int", default: () => SAM_AUDIT_TIMEOUT_DEFAULT_MS, min: 1, ms: true, timeoutFallback: true, menuLabel: "audit timeout (full)", description: "how long a full audit may run (falls back to the shared one)", group: "limits and timeouts" },
+	{ key: "retireChars", envKey: "SAM_RETIRE_CHARS", kind: "int", default: () => RETIRE_THRESHOLD_CHARS_DEFAULT, min: 1, menuLabel: "retire-offer threshold (chars)", description: "when you get the offer to retire old closed units", group: "limits and timeouts" },
+	{ key: "pressureHeadroom", envKey: "SAM_PRESSURE_HEADROOM", kind: "int", default: () => PRESSURE_HEADROOM_TOKENS, min: 1, menuLabel: "pressure headroom (tokens)", description: "how close to pi's compaction line counts as under pressure", group: "nudges" },
+	{ key: "orphanKeep", envKey: "SAM_ORPHAN_KEEP", kind: "int", default: () => ORPHAN_KEEP_DEFAULT, min: 0, menuLabel: "orphan spans kept per fold", description: "how many unfinished work spans the summary keeps at a fold", group: "fold" },
+	{ key: "nudge", envKey: "SAM_NUDGE", kind: "onoff", default: () => true, menuLabel: "nudge on context pressure", description: "the mid-session ask to checkpoint work before pressure builds", group: "nudges" },
+	{ key: "nudgeReasoningChars", envKey: "SAM_NUDGE_REASONING_CHARS", kind: "int", default: () => DEFAULT_REASONING_CHARS, min: 1, menuLabel: "nudge reasoning floor (chars)", description: "how much thinking since the last checkpoint triggers the nudge", group: "limits and timeouts" },
+	{ key: "nudgeReasoningCalls", envKey: "SAM_NUDGE_REASONING_CALLS", kind: "int", default: () => DEFAULT_REASONING_CALLS, min: 1, menuLabel: "nudge reasoning floor (tool calls)", description: "how many tool calls since the last checkpoint trigger the nudge", group: "limits and timeouts" },
+	{ key: "foldAfterClose", envKey: "SAM_FOLD_AFTER_CLOSE", kind: "enum", default: () => "half", enumValues: ["off", "band", "half", "always", "auto"], menuLabel: "fold after close", description: "fold offer after a settled close — off, band, half (default), always, auto", group: "fold" },
 	{ key: "statusLine", envKey: "SAM_STATUS_LINE", kind: "onoff", default: () => true, menuLabel: "context status line", description: "the live context bar under pi's status line", group: "main", top: true },
-	{ key: "prechecks", envKey: "SAM_PRECHECKS", kind: "onoff", default: () => true, menuLabel: "stub pre-checks", description: "deterministic cheap checks at close time (read-only git/ls/sed)", group: "Audit" },
+	{ key: "prechecks", envKey: "SAM_PRECHECKS", kind: "onoff", default: () => true, menuLabel: "stub pre-checks", description: "deterministic cheap checks at close time (read-only git/ls/sed)", group: "audit" },
+];
+
+/** The settings-menu groups, in menu order (the top dials render above
+ *  them). `group` on each dial must name one of these — the settings test
+ *  pins the coverage. */
+export const SAM_SETTING_GROUPS: readonly { name: string; description: string }[] = [
+	{ name: "audit", description: "verbosity of self-correction — how thoroughly closed units are checked" },
+	{ name: "runtime", description: "compatibility — which implementation the audit/fold machinery uses" },
+	{ name: "fold", description: "summarization details — what happens at a fold" },
+	{ name: "nudges", description: "model reminder settings — when the session is reminded to checkpoint" },
+	{ name: "limits and timeouts", description: "numeric limits and timeout budgets" },
 ];
 
 export type SamDialKey = (typeof SAM_DIALS)[number]["key"];

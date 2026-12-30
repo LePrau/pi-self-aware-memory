@@ -1034,16 +1034,41 @@ test("/sam settings (TUI menu): the save key applies in-session AND persists the
 		const ctx = makeFakeCtx(pi) as Record<string, unknown>;
 		await load(pi, ctx);
 		await command(pi, ctx, "depth medium"); // the in-session switch (ledger entry)
-		const comps = captureCustom(ctx, (i) => (i === 0 ? "app.thinking.save" : "tui.select.cancel"));
+		// data-aware keybindings: the flat single-key fake can't drive
+		// down → confirm → save → back through the submenu stack.
+		const comps: TuiComp[] = [];
+		(ctx.ui as Record<string, unknown>).custom = (
+			factory: (t: unknown, th: unknown, kb: unknown, done: (r: unknown) => void) => unknown,
+		) =>
+			new Promise((resolve) => {
+				const kb = {
+					matches: (d: string, keyId: string) =>
+						(d === "down" && keyId === "tui.select.down") ||
+						(d === "enter" && keyId === "tui.select.confirm") ||
+						(d === "save" && keyId === "app.thinking.save") ||
+						(d === "esc" && keyId === "tui.select.cancel"),
+					getKeys: () => [] as readonly string[],
+				};
+				comps.push(factory(null, null, kb, (r: unknown) => resolve(r)) as TuiComp);
+			});
 		const pending = command(pi, ctx, "settings");
 		await tick();
-		assert.equal(comps.length, 1, "the menu is open");
-		assert.ok(comps[0].render(100).some((l) => l.includes("audit depth: medium  [in-session]")), "the row shows the ledger's in-session depth");
-		assert.ok(comps[0].render(100).some((l) => l.includes("— how thoroughly each closed unit is checked")), "the highlighted row's description is rendered");
-		comps[0].handleInput("x"); // the save key on the highlighted row (auditDepth)
+		assert.equal(comps.length, 1, "the main menu is open");
+		assert.ok(comps[0].render(100).some((l) => l.includes("context status line: on")), "the status line renders first, editable in place");
+		assert.ok(comps[0].render(100).some((l) => l.includes("audit ›")), "the audit submenu entry renders");
+		comps[0].handleInput("down"); // → the audit group row
+		assert.ok(comps[0].render(100).some((l) => l.includes("— verbosity of self-correction")), "the highlighted group's description is rendered");
+		comps[0].handleInput("enter"); // open the audit submenu
 		await tick();
-		assert.equal(comps.length, 2, "the menu reopens after the persist");
-		comps[1].handleInput("y"); // cancel
+		assert.equal(comps.length, 2, "the submenu opens");
+		assert.ok(comps[1].render(100).some((l) => l.includes("audit depth: medium  [in-session]")), "the row shows the ledger's in-session depth");
+		comps[1].handleInput("save"); // the save key on the highlighted row (auditDepth)
+		await tick();
+		assert.equal(comps.length, 3, "the submenu reopens after the persist");
+		comps[2].handleInput("esc"); // back to the main menu
+		await tick();
+		assert.equal(comps.length, 4, "cancel in the submenu goes back to the main menu");
+		comps[3].handleInput("esc"); // close
 		await pending;
 		const st = dialStatus("auditDepth", process.env);
 		assert.equal(st.value, "medium", "applied in-session by the save key");

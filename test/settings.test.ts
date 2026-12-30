@@ -34,6 +34,7 @@ import {
 	formatDialValue,
 	parseSamDialText,
 	SAM_DIALS,
+	SAM_SETTING_GROUPS,
 	foldAfterCloseMode, // v0.0.50: the fold-after-close dial resolver
 } from "../src/settings.ts";
 import { auditDepthOf, calmAuditDepthOf, auditTimeoutMs } from "../src/closeaudit.ts";
@@ -305,4 +306,13 @@ test("every dial carries a group; exactly one top dial (the status line, first i
 	const tops = SAM_DIALS.filter((d) => d.top);
 	assert.equal(tops.length, 1, "one top dial");
 	assert.equal(tops[0].key, "statusLine");
+	const names = new Set(SAM_SETTING_GROUPS.map((g) => g.name));
+	assert.deepEqual([...names], ["audit", "runtime", "fold", "nudges", "limits and timeouts"], "the groups, in menu order");
+	for (const d of SAM_DIALS) {
+		if (!d.top) assert.ok(names.has(d.group), `${d.key}: the group is one of the menu groups`);
+	}
+	for (const g of SAM_SETTING_GROUPS) {
+		assert.ok(SAM_DIALS.some((d) => d.group === g.name), `the group ${g.name} is non-empty`);
+		assert.ok(g.description.length >= 10, `the group ${g.name} has a menu description`);
+	}
 });
