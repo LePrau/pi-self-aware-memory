@@ -289,30 +289,30 @@ export interface SystemToolDeltas {
 	toolsRemoved?: readonly { name: string }[];
 }
 
-/** v0.0.54: the tool loadout replayed from a session's system messages —
- * `toolsAdded` minus `toolsRemoved`, applied in entry order (pi's
- * SystemMessage contract: "replaying every system message in order yields
- * the current prompt and tools"). Names come back in first-add order.
- * TOTAL: never throws on partial deltas. */
+/** v0.0.61: the tool loadout replayed from a session's system messages — an
+ * exact mirror of pi's canonical `getCurrentTools` (@earendil-works/pi-ai
+ * transcript.js, verified identical in 1.7.0/1.8.0/1.9.1/1.10.0): per message,
+ * `toolsRemoved` FIRST (Map.delete), then `toolsAdded` (Map.set) — and a
+ * delete+set MOVES the tool to the END of the iteration order.
+ * Why the order matters (measured 2026-12-21): pi's `getToolStateChanges`
+ * emits "a changed definition ... a removal followed by an addition", so a
+ * single message carrying both `+X` and `-X` is a RE-REGISTRATION where the
+ * tool STAYS active. The pre-v0.0.61 replay applied added-first/removed-after
+ * and dropped every re-registered tool from the pin — 8 of 39 tools on the
+ * live main session (host_bash, qube_bash, 6 camoufox) — so every pinned audit
+ * child started with those removed, its prompt diverged at the tools section,
+ * LCP broke and each audit re-prefilled cold (~4 min) while evicting the main
+ * session's KV. Names come back in pi's replay order (re-registrations at the
+ * tail), which is also the order the child's `--tools` activation follows.
+ * TOTAL: never throws on partial deltas (deleting an absent name is a no-op,
+ * a re-add simply overwrites). */
 export function replayToolLoadout(systemMessages: readonly SystemToolDeltas[]): string[] {
-	const names: string[] = [];
-	const seen = new Set<string>();
+	const tools = new Map<string, true>();
 	for (const m of systemMessages) {
-		for (const t of m.toolsAdded ?? []) {
-			if (!seen.has(t.name)) {
-				seen.add(t.name);
-				names.push(t.name);
-			}
-		}
-		for (const t of m.toolsRemoved ?? []) {
-			const i = names.indexOf(t.name);
-			if (i !== -1) {
-				names.splice(i, 1);
-				seen.delete(t.name);
-			}
-		}
+		for (const t of m.toolsRemoved ?? []) tools.delete(t.name);
+		for (const t of m.toolsAdded ?? []) tools.set(t.name, true);
 	}
-	return names;
+	return [...tools.keys()];
 }
 
 /**
@@ -483,13 +483,20 @@ export function auditUpgradeAllowed(env: Record<string, string | undefined>): bo
 
 /** The depth CEILING the audit-depth setting allows: the EFFECTIVE setting
  *  (the in-session `/sam depth` override included — it IS a setting) resolved
- *  to a concrete rung — none ⇒ none; auto ⇒ the calm-zone level;
- *  light/medium/full ⇒ itself. An audit request above the ceiling is refused
- *  while SAM_AUDIT_ALLOW_UPGRADE is off. */
+ *  to a concrete rung — none ⇒ none; auto ⇒ the higher of the calm-zone
+ *  and band-zone levels (v0.0.64 — so a band setting above the calm level
+ *  is not refused as an "upgrade"; with the band defaulting to light the
+ *  ceiling is the calm level, as before); light/medium/full ⇒ itself. An
+ *  audit request above the ceiling is refused while
+ *  SAM_AUDIT_ALLOW_UPGRADE is off. */
 export function auditCeilingOf(env: Record<string, string | undefined>): "none" | "light" | "medium" | "full" {
 	const mode = auditDepthOf(env);
 	if (mode === "none") return "none";
-	if (mode === "auto") return calmAuditDepthOf(env);
+	if (mode === "auto") {
+		const calm = calmAuditDepthOf(env);
+		const band = bandAuditDepthOf(env);
+		return DEPTH_RANK[band] > DEPTH_RANK[calm] ? band : calm;
+	}
 	return mode;
 }
 
@@ -525,14 +532,33 @@ export function calmAuditDepthOf(env: Record<string, string | undefined>): "ligh
 }
 
 /**
+ * BAND-ZONE AUDIT LEVEL (v0.0.64, Paul: the near-fold-line rung as a
+ * SETTING): `SAM_AUDIT_BAND_DEPTH` — the rung the auto decision uses
+ * AT/ABOVE the band (zone watch / action, ≥ W−2R — close to the fold
+ * line). Exact-value convention: "light" (the default — the band
+ * contract, unchanged behaviour: one turn, zero tool calls, the child
+ * may use up to the R reserve), "medium", or "full"; anything else
+ * (unset / blank / garbage) ⇒ "light" (fail-safe). A stronger model
+ * may afford medium/full audits near the fold line; the default keeps
+ * the cheap rung for everyone else.
+ */
+export function bandAuditDepthOf(env: Record<string, string | undefined>): "light" | "medium" | "full" {
+	// settings.json dial (same precedence as auditDepthOf above).
+	const raw = samEffectiveRaw("SAM_AUDIT_BAND_DEPTH", env); // in-session > env > settings > default
+	if (raw === "light" || raw === "medium" || raw === "full") return raw;
+	return "light";
+}
+
+/**
  * D8 auto trigger (total, pure): at/above the band (zone "watch" or
  * "action" — ≥ W−2R, the same band the D7 nudge knows) the audit runs
- * LIGHT (one turn, zero tool calls — the Paul contract; the child may use
- * up to the R reserve ≈ the last 16k that pi's compaction line reserves,
- * because the child is disposable: compaction inside it is cancelable and
- * the child is used no further after the audit). Below the band: the
- * CALM-ZONE LEVEL (v0.0.14) — MEDIUM by default, FULL when
- * SAM_AUDIT_CALM_DEPTH=full, LIGHT when =light (v0.0.44).
+ * at the BAND-ZONE LEVEL (v0.0.64, SAM_AUDIT_BAND_DEPTH — LIGHT by
+ * default: one turn, zero tool calls — the Paul contract; the child may
+ * use up to the R reserve ≈ the last 16k that pi's compaction line
+ * reserves, because the child is disposable: compaction inside it is
+ * cancelable and the child is used no further after the audit). Below
+ * the band: the CALM-ZONE LEVEL (v0.0.14) — MEDIUM by default, FULL
+ * when SAM_AUDIT_CALM_DEPTH=full, LIGHT when =light (v0.0.44).
  * (MEDIUM AUDIT TIER 2026-10-17, Paul: "medium
  * is the new default for auto, aside light" — medium is the routine close;
  * FULL is no longer auto-reached, only via this setting, the dial, the
@@ -541,7 +567,7 @@ export function calmAuditDepthOf(env: Record<string, string | undefined>): "ligh
 export function autoAuditDepth(env: Record<string, string | undefined>, zone: string): AuditDepth {
 	const mode = auditDepthOf(env);
 	if (mode !== "auto") return mode;
-	return zone === "watch" || zone === "action" ? "light" : calmAuditDepthOf(env);
+	return zone === "watch" || zone === "action" ? bandAuditDepthOf(env) : calmAuditDepthOf(env);
 }
 
 /**

@@ -81,7 +81,7 @@ import type {
 	ToolExecutionUpdateEvent,
 	TurnStartEvent, // Option 2 (WISHLIST 2026-11-20): the held D7 nudge's release point
 } from "@earendil-works/pi-coding-agent";
-import { readFileSync, writeFileSync, mkdirSync, readdirSync,existsSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, readdirSync,existsSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { spawn } from "node:child_process";
@@ -196,6 +196,18 @@ import {
 	type RetireLedgerEntry,
 	type AutoRetireAction,
 } from "../../src/retire.ts";
+import {
+	parseCleanupAge,
+	cleanupSelectionForOption,
+	foldIdOfTombstoneName,
+	buildCleanupReport,
+	selectTombstonesForDeletion,
+	formatBytes,
+	renderCleanupReport,
+	renderCleanupConfirm,
+	type CleanupSelection,
+	type TombstoneFile,
+} from "../../src/cleanup.ts"; // v0.0.62: /sam cleanup (tombstone age dialogue)
 import { RETIRE_UNITS_TOOL, UNRETIRE_TOOL, retireAckText, retireRefuseText, unretireAckText, auditDeadlineNudgeText } from "../../src/protocol.ts"; // v5 RETIRE (2026-10-06, Paul) + v0.0.11 deadline nudge
 import {
 	prepareChildArgs,
@@ -207,6 +219,7 @@ import {
 	auditTimeoutMs,
 	auditTimeoutMsForDepth, // v0.0.14: per-depth hard budgets (medium/full dials)
 	calmAuditDepthOf, // v0.0.14: the calm-zone level (SAM_AUDIT_CALM_DEPTH)
+	bandAuditDepthOf, // v0.0.64: the band-zone level (SAM_AUDIT_BAND_DEPTH)
 	PREPARE_CHILD_DEFAULT_TIMEOUT_MS,
 	classifyReClose,
 	lastCloseRecord,
@@ -584,7 +597,7 @@ function auditDepthStatusLine(branch: readonly PlainEntry[], env: Record<string,
 	const envMode = auditDepthOf(env);
 	if (cmd !== undefined && cmd !== "auto") return `audit depth: ${cmd} (source: /sam depth command — overrides the env dial for this session)`;
 	if (envMode !== "auto") return `audit depth: ${envMode} (source: env SAM_AUDIT_DEPTH — the machine default)`;
-	return `audit depth: auto (zone-driven: light at/above the watch line W−2R, ${calmAuditDepthOf(env)} below — the routine close; set the below-band level with SAM_AUDIT_CALM_DEPTH) — switch with /sam depth light|medium|full|auto`;
+	return `audit depth: auto (zone-driven: ${bandAuditDepthOf(env)} at/above the watch line W−2R, ${calmAuditDepthOf(env)} below — the routine close; set the below-band level with SAM_AUDIT_CALM_DEPTH, the near-fold-line level with SAM_AUDIT_BAND_DEPTH) — switch with /sam depth light|medium|full|auto`;
 }
 
 /** 2026-10-06 (Paul, audit-ergonomics): the SINGLE depth derivation — used by
@@ -1371,7 +1384,10 @@ async function settleDispatch(pi: ExtensionAPI, ctx: ExtensionContext): Promise<
 		if (problems.length > 0) {
 			// F1 + banked finding: the span drifted (resume/fork) — fail open,
 			// the raw entries are untouched (undo never wrote).
-			console.error(`sam: undo of unit ${undo.unitId} refused — ${problems.map((p) => p.detail).join("; ")}`);
+			// via emit: a raw console.error lands as stray bytes in the
+			// input row under the raw-mode TUI (see the close-audit hold
+			// notice below).
+			emit(ctx, `sam: undo of unit ${undo.unitId} refused — ${problems.map((p) => p.detail).join("; ")}`, "error");
 		} else {
 			const drafts = buildUndoDrafts(targetIds, undo.targets);
 			const record: SamUndoRecord = { v: 1, kind: "undo", unitId: undo.unitId, targets: targetIds, ts: Date.now() };
@@ -1406,7 +1422,7 @@ async function settleDispatch(pi: ExtensionAPI, ctx: ExtensionContext): Promise<
 			const item = state.closeAuditStaged.shift()!;
 			const unit = state.ledger.units.find((u) => u.unitId === item.unitId);
 			if (unit === undefined) {
-				console.error(`sam: close-audit settle refused — unknown unit ${item.unitId} (the fork file stays banked for /sam retrieve)`);
+				emit(ctx, `sam: close-audit settle refused — unknown unit ${item.unitId} (the fork file stays banked for /sam retrieve)`, "error");
 				continue;
 			}
 			// D9, re-rung 2026-10-17 (MEDIUM AUDIT TIER): a SETTLEMENT is an UPGRADE
@@ -1418,7 +1434,7 @@ async function settleDispatch(pi: ExtensionAPI, ctx: ExtensionContext): Promise<
 			// especially not supersedes === own id); only a strictly higher rung
 			// upgrades (the supersedes search below names the replaced one).
 			if (settledNow.has(item.unitId) && !canSupersede(lastSettlementStrengthFor(branch, item.unitId), item.verdict)) {
-				console.error(`sam: close-audit unit ${item.unitId} already settled on the branch (idempotence / no-upgrade skip — the staged capture is dropped, the fork file stays banked)`);
+				emit(ctx, `sam: close-audit unit ${item.unitId} already settled on the branch (idempotence / no-upgrade skip — the staged capture is dropped, the fork file stays banked)`);
 				continue;
 			}
 			const spanMessages: PlainMessage[] = [];
@@ -1455,7 +1471,7 @@ async function settleDispatch(pi: ExtensionAPI, ctx: ExtensionContext): Promise<
 			if (proof !== undefined) {
 				const rv = revalidateSpan(proof, branch);
 				if (rv.ok === false) {
-					console.error(`sam: close-audit unit ${item.unitId} span drifted since close — settlement not committed (raw span stays in view; the fork file remains banked for /sam retrieve)`);
+					emit(ctx, `sam: close-audit unit ${item.unitId} span drifted since close — settlement not committed (raw span stays in view; the fork file remains banked for /sam retrieve)`, "error");
 					continue;
 				}
 			}
@@ -1538,8 +1554,8 @@ async function settleDispatch(pi: ExtensionAPI, ctx: ExtensionContext): Promise<
 		const folded = foldedEntryIdSet(state.ledger, branch);
 		const resolution = resolveUnitSpan(branch, [nextClose], folded);
 		if (!resolution.ok) {
-			// F1: log and let the session settle; nothing is folded, nothing lost.
-			console.error(`sam: close could not be resolved (${resolution.error}) — no audit queued, raw entries stay in view`);
+			// F1: notify and let the session settle; nothing is folded, nothing lost.
+			emit(ctx, `sam: close could not be resolved (${resolution.error}) — no audit queued, raw entries stay in view`, "error");
 			// Consume the close (it cannot resolve on this branch) so it does
 			// not re-fire forever; the ledger stays honest (close record, no
 			// terminal — a /sam fold of that unit remains impossible; the raw
@@ -1586,7 +1602,11 @@ async function settleDispatch(pi: ExtensionAPI, ctx: ExtensionContext): Promise<
 		// audits; re-close with the same stub is the recovery path.)
 		if (!g.closeHoldAnnounced) {
 			g.closeHoldAnnounced = true;
-			console.error(`sam: close-audit mode — unit ${span.unitId} awaits its audit: re-close with the same stub — the close is effective, nothing is folded`);
+			// via emit (ui.notify in TUI mode): a raw console.error here
+			// lands as stray bytes at the terminal cursor — i.e. in the
+			// input row — and is repainted away on the next keystroke
+			// (measured in the "grocery list" session, 2026-12-29).
+			emit(ctx, `sam: close-audit mode — unit ${span.unitId} awaits its audit: re-close with the same stub — the close is effective, nothing is folded`);
 		}
 		return entries.length > 0 ? { entries } : undefined;
 	}
@@ -3970,7 +3990,15 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 			pi.sendMessage(
 				{
 					customType: FOLD_ACK_CUSTOM_TYPE,
-					content: foldAckText({ origin, tokensBefore, estimatedTokensAfter: null, fromExtension: event.fromExtension }),
+					content: foldAckText({
+						origin,
+						tokensBefore,
+						estimatedTokensAfter: null,
+						fromExtension: event.fromExtension,
+						// v0.0.63 follow-up: no exact post-fold estimate on this
+						// path, but the window still reports the before-fold usage.
+						contextWindow: modelInfo(ctx)?.contextWindow ?? ctx.getContextUsage()?.contextWindow ?? null,
+					}),
 					display: true,
 				},
 				channel === "steer" ? { deliverAs: "steer" } : { triggerTurn: false },
@@ -6165,6 +6193,9 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 									tokensBefore: pending?.tokensBefore ?? result.tokensBefore,
 									estimatedTokensAfter: estimated,
 									fromExtension: pending?.fromExtension ?? false,
+									// v0.0.63 (WISHLIST #2): the window lets the ack state
+									// the freed amount + post-fold window usage.
+									contextWindow: modelInfo(ctx)?.contextWindow ?? ctx.getContextUsage()?.contextWindow ?? null,
 								}),
 								display: true,
 							},
@@ -6796,6 +6827,146 @@ function setupFactsOf(ctx: ExtensionCommandContext): SetupFacts {
 	return { window, reserve };
 }
 
+/** v0.0.62: the fold ids still referenced by a LIVE (non-retired) unit of
+ *  this session — the keep-set for the cleanup selection. A tombstone is
+ *  kept when its owning unit (the orphan record's unitId) is live AND at
+ *  least one live unit's stub references it (the `uN` token — the same
+ *  shape as precheck-parse's unit ref). Unmapped folds (no orphan / pre-
+ *  2026-10-16 orphans without a unitId) are NOT kept — no live session
+ *  points at them. Zero tombstone content is read.
+ */
+function cleanupKeepFoldIds(ctx: ExtensionCommandContext, ledger: SamLedger): Set<string> {
+	const retired = retiredStates(ledger.retirements);
+	const liveUnits = ledger.units.filter((u) => !retired.has(u.unitId));
+	const referenced = new Set<number>();
+	for (const u of liveUnits) {
+		for (const m of u.stub.matchAll(/\bu(\d{1,3})\b/g)) referenced.add(Number(m[1]));
+	}
+	const foldToUnit = new Map<string, number>();
+	for (const e of currentBranch(ctx)) {
+		if (e.kind !== "custom" || e.customType !== SAM_LEDGER_CUSTOM_TYPE) continue;
+		const d = e.data as Partial<SamOrphanRecord> | undefined;
+		if (d?.kind !== "orphan" || typeof d.foldId !== "string" || typeof d.unitId !== "number") continue;
+		foldToUnit.set(d.foldId, d.unitId);
+	}
+	const keep = new Set<string>();
+	for (const [foldId, unitId] of foldToUnit) {
+		if (!retired.has(unitId) && referenced.has(unitId)) keep.add(foldId);
+	}
+	return keep;
+}
+
+/** v0.0.62 (2026-12-27, Paul: "first iteration only as manual command", scope:
+ *  TOMBSTONES — the old child session files come later): the manual
+ *  `/sam cleanup` command. The TUI gets the age dialogue (select → confirm →
+ *  delete); non-TUI prints the report + usage (no dialog, the /sam setup
+ *  convention). Only sam-tombstones/tombstone-*.jsonl files are ever
+ *  deleted; mains, fork children, the live session and the ledger are
+ *  untouched.
+ */
+async function samCleanupCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<void> {
+	const now = Date.now();
+	const dir = join(ctx.sessionManager.getSessionDir(), "sam-tombstones");
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		emit(ctx, "sam: cleanup — no sam-tombstones/ in this session dir (no folds yet) — nothing to clean up");
+		return;
+	}
+	const files: TombstoneFile[] = [];
+	for (const name of names) {
+		const foldId = foldIdOfTombstoneName(name);
+		if (foldId === undefined) continue; // never anything but tombstone-*.jsonl
+		try {
+			const st = statSync(join(dir, name));
+			files.push({ name, foldId, bytes: st.size, mtimeMs: st.mtimeMs });
+		} catch {
+			/* raced delete or unreadable — skip */
+		}
+	}
+	if (files.length === 0) {
+		emit(ctx, "sam: cleanup — no tombstone files in this session dir — nothing to clean up");
+		return;
+	}
+	const keepFoldIds = cleanupKeepFoldIds(ctx, state.ledger);
+	const report = buildCleanupReport(files, now);
+	const preSel = selectTombstonesForDeletion(files, { days: 14, all: false }, now, keepFoldIds);
+	const refBytes = preSel.keptReferenced.reduce((n, f) => n + f.bytes, 0);
+	const reportLines = renderCleanupReport(report, now, preSel.keptReferenced.length, refBytes);
+	if (ctx.mode !== "tui") {
+		// Non-TUI: the age dialogue needs the TUI — print the facts (scriptable).
+		emit(
+			ctx,
+			[
+				...reportLines,
+				"  (run /sam cleanup in a TUI session — the age-range dialogue needs the terminal; nothing was deleted)",
+			].join("\n"),
+		);
+		return;
+	}
+	emit(ctx, reportLines.join("\n"));
+	// The age-range dialogue (pi's native dialogs — no custom component needed).
+	const OPTIONS = [
+		"14d, unreferenced by live units (default)",
+		"7d, unreferenced by live units",
+		"30d, unreferenced by live units",
+		"90d, unreferenced by live units",
+		"all tombstones",
+		"custom minimum age…",
+	];
+	const choice = await ctx.ui.select("/sam cleanup — which tombstones to delete? (Esc cancels)", OPTIONS);
+	if (choice === undefined) {
+		emit(ctx, "sam: cleanup — cancelled, nothing deleted");
+		return;
+	}
+	let selection: CleanupSelection | undefined;
+	if (choice.startsWith("all")) selection = { days: 0, all: true };
+	else if (choice === "custom minimum age…") {
+		for (let attempt = 0; attempt < 3 && selection === undefined; attempt++) {
+			const spec = await ctx.ui.input("Minimum age — e.g. 45d, 120h, 2w, bare days, or all");
+			if (spec === undefined) break;
+			const parsed = parseCleanupAge(spec);
+			if ("error" in parsed) emit(ctx, `sam: cleanup: ${parsed.error}`, "error");
+			else selection = parsed;
+		}
+	} else {
+		// The preset labels — parse the leading digits ("7d" must not become NaN).
+		selection = cleanupSelectionForOption(choice);
+	}
+	if (selection === undefined) {
+		emit(ctx, "sam: cleanup — cancelled, nothing deleted");
+		return;
+	}
+	const sel = selectTombstonesForDeletion(files, selection, now, keepFoldIds);
+	if (sel.toDelete.length === 0) {
+		emit(ctx, `sam: cleanup — nothing matches that choice (${sel.kept.length} kept, of which ${sel.keptReferenced.length} still referenced by live units) — nothing deleted`);
+		return;
+	}
+	const confirm = renderCleanupConfirm(sel.toDelete, now);
+	const ok = await ctx.ui.confirm(confirm.title, confirm.message);
+	if (!ok) {
+		emit(ctx, "sam: cleanup — confirmed NO, nothing deleted");
+		return;
+	}
+	let deleted = 0;
+	let freed = 0;
+	const failed: string[] = [];
+	for (const f of sel.toDelete) {
+		try {
+			unlinkSync(join(dir, f.name));
+			deleted += 1;
+			freed += f.bytes;
+		} catch {
+			failed.push(f.name);
+		}
+	}
+	const keptTotal = files.length - deleted;
+	const keptBytes = files.reduce((n, f) => n + f.bytes, 0) - freed;
+	emit(ctx, `sam: cleanup — deleted ${deleted} tombstone(s) (${formatBytes(freed)} freed); ${keptTotal} kept (${formatBytes(keptBytes)})`);
+	if (failed.length > 0) emit(ctx, `sam: cleanup: ${failed.length} file(s) could not be deleted: ${failed.join(", ")}`, "error");
+}
+
 async function samSetupCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<void> {
 	if (ctx.mode !== "tui") {
 		// Non-TUI: the guided dialog needs the TUI — print the facts + the
@@ -7243,6 +7414,14 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 					emit(ctx, out.text);
 					return;
 				}
+				if (head === "cleanup") {
+					// v0.0.62 (2026-12-27, Paul): the manual tombstone cleanup —
+					// the TUI gets the age-range dialogue (select → confirm →
+					// delete), non-TUI prints the report. Tombstones only in
+					// this iteration (the old child session files come later).
+					await samCleanupCommand(pi, ctx);
+					return;
+				}
 				if (head === "setup") {
 					// v0.0.60 (2026-12-04, Paul's draft): the guided setup dialog —
 					// walks the key settings one by one (the audit trade, the
@@ -7259,7 +7438,7 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 					await samSettingsCommand(pi, ctx, rest);
 					return;
 				}
-				emit(ctx, `sam: unknown subcommand '${head}' — /sam · /sam goal · report · setup (the guided dialog) · depth <m> · undo · fold <n> · resolve <n> · reaudit <n> (v4, closed-unsettled unit) · retrieve <id> [span=index | entry=<k> [from=<n>] | \"exact text\"] · settings [dial] [value]`, "error");
+				emit(ctx, `sam: unknown subcommand '${head}' — /sam · /sam goal · report · cleanup (the tombstone age dialogue) · setup (the guided dialog) · depth <m> · undo · fold <n> · resolve <n> · reaudit <n> (v4, closed-unsettled unit) · retrieve <id> [span=index | entry=<k> [from=<n>] | \"exact text\"] · settings [dial] [value]`, "error");
 			} catch (err) {
 				// F1 fail-open: the status surface must never take a session down.
 				emit(ctx, `sam: internal error (no state changed): ${err instanceof Error ? err.message : String(err)}`, "error");

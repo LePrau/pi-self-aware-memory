@@ -27,6 +27,7 @@ import {
 	auditTimeoutMs,
 	auditTimeoutMsForDepth, // v0.0.14: per-depth hard budgets
 	calmAuditDepthOf, // v0.0.14: the calm-zone level (SAM_AUDIT_CALM_DEPTH)
+	bandAuditDepthOf, // v0.0.64: the band-zone level (SAM_AUDIT_BAND_DEPTH)
 	SAM_AUDIT_TIMEOUT_DEFAULT_MS,
 	SAM_AUDIT_TIMEOUT_MAX_MS,
 	classifyReClose,
@@ -269,10 +270,28 @@ test("autoAuditDepth: below the band the calm-zone level applies; the band rung 
 	assert.equal(autoAuditDepth({}, "calm"), "medium");
 	assert.equal(autoAuditDepth({ SAM_AUDIT_CALM_DEPTH: "full" }, "calm"), "full", "the setting raises the below-band rung");
 	assert.equal(autoAuditDepth({ SAM_AUDIT_CALM_DEPTH: "light" }, "calm"), "light", "v0.0.44: the setting lowers the below-band rung");
-	assert.equal(autoAuditDepth({}, "watch"), "light", "the band rung is unaffected by the setting");
-	assert.equal(autoAuditDepth({ SAM_AUDIT_CALM_DEPTH: "full" }, "action"), "light", "the band rung is unaffected (action included)");
+	assert.equal(autoAuditDepth({}, "watch"), "light", "the band rung is unaffected by the calm setting");
+	assert.equal(autoAuditDepth({ SAM_AUDIT_CALM_DEPTH: "full" }, "action"), "light", "the band rung is unaffected by the calm setting (action included)");
 	assert.equal(autoAuditDepth({ SAM_AUDIT_DEPTH: "full" }, "calm"), "full", "the depth dial wins outright");
 	assert.equal(autoAuditDepth({ SAM_AUDIT_DEPTH: "medium" }, "watch"), "medium", "the depth dial wins outright (even above the band)");
+});
+
+test("bandAuditDepthOf: the near-fold-line auto level as a SETTING (SAM_AUDIT_BAND_DEPTH — light default, garbage ⇒ light)", () => {
+	assert.equal(bandAuditDepthOf({}), "light", "unset ⇒ light (the band contract — unchanged behaviour)");
+	assert.equal(bandAuditDepthOf({ SAM_AUDIT_BAND_DEPTH: "light" }), "light");
+	assert.equal(bandAuditDepthOf({ SAM_AUDIT_BAND_DEPTH: "medium" }), "medium");
+	assert.equal(bandAuditDepthOf({ SAM_AUDIT_BAND_DEPTH: "full" }), "full");
+	assert.equal(bandAuditDepthOf({ SAM_AUDIT_BAND_DEPTH: "" }), "light", "blank ⇒ fail-safe light");
+	assert.equal(bandAuditDepthOf({ SAM_AUDIT_BAND_DEPTH: "bogus" }), "light", "garbage ⇒ fail-safe light");
+});
+
+test("autoAuditDepth (v0.0.64): the band level is settable — medium/full at the watch line and action, calm unchanged", () => {
+	assert.equal(autoAuditDepth({ SAM_AUDIT_BAND_DEPTH: "medium" }, "watch"), "medium");
+	assert.equal(autoAuditDepth({ SAM_AUDIT_BAND_DEPTH: "medium" }, "action"), "medium", "action included");
+	assert.equal(autoAuditDepth({ SAM_AUDIT_BAND_DEPTH: "full" }, "watch"), "full");
+	assert.equal(autoAuditDepth({ SAM_AUDIT_BAND_DEPTH: "medium" }, "calm"), "medium", "the band setting never reaches below the band");
+	assert.equal(autoAuditDepth({ SAM_AUDIT_BAND_DEPTH: "full", SAM_AUDIT_CALM_DEPTH: "full" }, "watch"), "full", "full calm + full band");
+	assert.equal(autoAuditDepth({ SAM_AUDIT_DEPTH: "light" }, "watch"), "light", "the depth dial still wins outright");
 });
 
 test("auditTimeoutMsForDepth: the per-depth dials (SAM_AUDIT_TIMEOUT_MEDIUM_MS / _FULL_MS) fall back to the SHARED dial (and its fail-safe); light keeps the shared budget", () => {
@@ -735,7 +754,7 @@ test("v0.0.54 stripIncompatibleArgs: tool-selection flags drop (value flags cons
 	);
 });
 
-test("v0.0.54 replayToolLoadout: toolsAdded minus toolsRemoved in entry order (pi's SystemMessage replay contract)", () => {
+test("v0.0.61 replayToolLoadout: exact mirror of pi's getCurrentTools — removed-first per message, Map move-to-tail on re-registration", () => {
 	assert.deepEqual(replayToolLoadout([]), [], "no system messages ⇒ empty");
 	assert.deepEqual(replayToolLoadout([{ toolsAdded: [{ name: "read" }, { name: "bash" }] }]), ["read", "bash"], "first-add order");
 	assert.deepEqual(
@@ -755,6 +774,75 @@ test("v0.0.54 replayToolLoadout: toolsAdded minus toolsRemoved in entry order (p
 		]),
 		["read"],
 		"re-add after removal is allowed (once)",
+	);
+	// v0.0.61 regression (measured 2026-12-21): pi emits "+X -X" in ONE message when a
+	// definition changes/re-registers (getToolStateChanges: "a removal followed by an
+	// addition") — the tool STAYS active under pi's removed-first semantics. The pre-fix
+	// added-first replay dropped it; on the live main session that lost 8 of 39 tools from
+	// every audit pin (host_bash, qube_bash, 6 camoufox) → cold prefill per audit.
+	assert.deepEqual(
+		replayToolLoadout([
+			{ toolsAdded: [{ name: "a" }, { name: "b" }, { name: "c" }] },
+			{ toolsAdded: [{ name: "b" }], toolsRemoved: [{ name: "b" }] },
+		]),
+		["a", "c", "b"],
+		"same-message re-registration (+X -X) keeps the tool and moves it to the tail (pi Map semantics)",
+	);
+	assert.deepEqual(
+		replayToolLoadout([
+			{ toolsAdded: [{ name: "a" }], toolsRemoved: [{ name: "a" }] },
+		]),
+		["a"],
+		"remove-then-add in the first message still activates (the add wins)",
+	);
+	// Fixture: the real 2026-12-21 main-session system-message pattern (names only,
+	// 26 non-empty delta messages of the live 70 MB session; expected order = pi's
+	// getCurrentTools replay, measured — re-registrations host_bash/qube_bash/camoufox
+	// land at the tail, exactly the 8 the pre-fix pin dropped).
+	const FIXTURE: [string, string][] = [
+		["read,bash,edit,write,close_unit,update_unit,retire_units,unretire,adjust_goal,read_goal,fold_now,sam_retrieve", ""],
+		["bg_run,bg_status,bg_kill", ""],
+		["host_bash", ""],
+		["host_bash", ""],
+		["qube_bash", ""],
+		["ls,find,grep", ""],
+		["mcp__camoufox__search,mcp__camoufox__open_link,mcp__camoufox__parse_page,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource", ""],
+		["mcp__camoufox__search,mcp__camoufox__open_link", "mcp__camoufox__search,mcp__camoufox__open_link"],
+		["mcp__camoufox__go_back", ""],
+		["mcp__camoufox__search,mcp__camoufox__open_link", "mcp__camoufox__search,mcp__camoufox__open_link"],
+		["mcp__camoufox__search,mcp__camoufox__open_link,mcp__camoufox__go_back,mcp__camoufox__parse_page,mcp__camoufox__dom_inspect,mcp__camoufox__dom_check", "mcp__camoufox__parse_page,mcp__camoufox__go_back,mcp__camoufox__search,mcp__camoufox__open_link"],
+		["mcp__camoufox__page_errors,mcp__camoufox__click,mcp__camoufox__screenshot", ""],
+		["mcp__camoufox__open_link", "mcp__camoufox__open_link"],
+		["mcp__camoufox__scroll", ""],
+		["mcp__camoufox__history,mcp__camoufox__open_history", ""],
+		["mcp__camoufox__history", "mcp__camoufox__history"],
+		["mcp__camoufox__history", "mcp__camoufox__history"],
+		["mcp__camoufox__history", "mcp__camoufox__history"],
+		["mcp__camoufox__history", "mcp__camoufox__history"],
+		["mcp__camoufox__search", "mcp__camoufox__search"],
+		["host_bash", "host_bash"],
+		["mcp__camoufox__search,mcp__camoufox__open_link,mcp__camoufox__parse_page,mcp__camoufox__click", "mcp__camoufox__parse_page,mcp__camoufox__click,mcp__camoufox__open_link,mcp__camoufox__search"],
+		["mcp__camoufox__open_link,mcp__camoufox__click", "mcp__camoufox__open_link,mcp__camoufox__click"],
+		["qube_bash", "qube_bash"],
+		["mcp__camoufox__refresh_tab", ""],
+		["mcp__camoufox__press_keys,mcp__camoufox__fill,mcp__camoufox__drag", ""],
+	];
+	assert.deepEqual(
+		replayToolLoadout(FIXTURE.map(([add, rem]) => ({
+			toolsAdded: add ? add.split(",").map((name) => ({ name })) : undefined,
+			toolsRemoved: rem ? rem.split(",").map((name) => ({ name })) : undefined,
+		}))),
+		[
+			"read", "bash", "edit", "write", "close_unit", "update_unit", "retire_units", "unretire",
+			"adjust_goal", "read_goal", "fold_now", "sam_retrieve", "bg_run", "bg_status", "bg_kill",
+			"ls", "find", "grep", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
+			"mcp__camoufox__go_back", "mcp__camoufox__dom_inspect", "mcp__camoufox__dom_check",
+			"mcp__camoufox__page_errors", "mcp__camoufox__screenshot", "mcp__camoufox__scroll",
+			"mcp__camoufox__open_history", "mcp__camoufox__history", "host_bash", "mcp__camoufox__search",
+			"mcp__camoufox__parse_page", "mcp__camoufox__open_link", "mcp__camoufox__click", "qube_bash",
+			"mcp__camoufox__refresh_tab", "mcp__camoufox__press_keys", "mcp__camoufox__fill", "mcp__camoufox__drag",
+		],
+		"the real main-session pattern replays to pi's 39-tool order (the 8 re-registrations survive at the tail)",
 	);
 	assert.deepEqual(
 		replayToolLoadout([

@@ -3,11 +3,25 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
-## v0.0.61 — 2026-12-18
+## v0.0.65 — 2026-12-30
 
-- feature: the audit child's LIVE backchannel — the child runs with `--mode json` and the parent parses its JSONL event stream as it flows (no fork-file polling): the first model request's exact KV state (cacheRead/cacheWrite/input/output) is known the moment the first response completes, a COLD first request (cacheRead=0 — the full-prefill regime measured on Qube 2026-12-18) fires a live error line and the close result line ends `— audit KV: COLD (cacheRead=0, input=N) — full prefill`, the first thinking block is banked (4 KB cap), and each `toolcall_end` updates the in-flight progress line (the fork-file poll stays as fallback); the full stamp (cold OR warm, model, provider, duration, stream health) is banked in a `sam/audit-kv` session ledger entry on every path after the child ran — abort, timeout, exit failure and verdict failure included; the fork file remains the verdict source (v4-plan §2.3, unchanged)
-- fail-open by design: non-JSON lines are counted, never thrown; all-zero usage is `unknown`, never `cold` (providers may report zero until completion); stream callback errors never break the close
-- fix: the setup test no longer reads the live agent-dir settings — `PI_CODING_AGENT_DIR` pinned to a fresh empty temp dir, so a live pi session writing the shared `settings.json` (in-place non-atomic write, measured in pi source) can no longer transiently make the test's D2 read unreadable and add a conservative notify line (measured: one gate combo per run, on a different pi version each time, 2026-12-18)
+- feature: improved pre-check (WISHLIST HIGH, added 2026-12-05): the folded misses line now shows the first 3 names, then one sentence for the rest ("N more files could not be cheaply found") instead of 10 names + `+M more`; every `cd <dir>` target (bare relative names included, resolved against the session cwd) is now a probe root for relative file claims, so `cd` into a plain, non-git directory counts too (the git file index stays repo-only). The misses line's checked-scope names the cd dirs when present
+
+## v0.0.64 — 2026-12-30
+
+- feature: new `bandAuditDepth` setting (`SAM_AUDIT_BAND_DEPTH`) — the audit depth `auto` uses close to the compaction line (at/above the watch line W−2R), previously hard-coded to `light`. Default stays `light` (the band contract: one turn, no tool calls); set `medium` or `full` for models that can afford deeper audits near the fold line. Pairs with the existing `calmAuditDepth` (`full` below the band + `medium` in the band is now expressible). The `auto` upgrade ceiling is the higher of the calm and band levels
+
+## v0.0.63 — 2026-12-29
+
+- feature: the `sam-fold-ack` now reports how much headroom a `fold_now` actually bought (WISHLIST #2): the freed token amount rides whenever the exact post-fold estimate is known, and — when the model window is known — the post-fold usage as a window percentage ("≈ 21,000 tokens (≈ 11% of the 200,000-token window)"), so the model learns where it stands after folding and folds more readily at high usage; degenerate windows never fabricate a percentage. User/native folds have no exact post-fold estimate, so they report the before-fold usage instead ("120,000 tokens folded (≈ 60% of the 200,000-token window)") and keep the retention-tail phrase
+
+## v0.0.62 — 2026-12-27
+
+- feature: the manual `/sam cleanup` command (first iteration — tombstones only, the old SAM child session files come later): the TUI gets an age-range dialogue (options: 14d/7d/30d/90d unreferenced-by-live-units, "all tombstones", custom age such as 45d/120h/2w) that shows the scan first (count, bytes, age buckets, how many are still referenced by a live unit), then asks for the exact file count + bytes before deleting on confirm; only `sam-tombstones/tombstone-*.jsonl` files are ever deleted — mains, fork children, the live session and the ledger are untouched (settlement lines survive; a deleted tombstone's `sam_retrieve` is a clean not-found). Non-TUI prints the report, no dialog. Live-reference keep-set = folds whose orphan unit is non-retired and still named in a live unit's stub (in-memory ledger only — zero tombstone content read)
+
+## v0.0.61 — 2026-12-21
+
+- fix: the audit/stub child `--tools` pin no longer drops re-registered tools — `replayToolLoadout` applied each system message's deltas added-first/removed-after, while pi's canonical `getCurrentTools` is removed-first with Map move-to-tail semantics; every `+X -X` re-registration ("a changed definition is a removal followed by an addition") therefore lost the tool from the pin — measured 2026-12-21 on the live main session: 8 of 39 tools missing, every audit child's prompt diverged at the tools section (LCP 0) and re-prefilled cold (~4 min), evicting the parent's KV. The replay now mirrors `getCurrentTools` exactly (removed-first via Map.delete, then added via Map.set ⇒ re-registrations move to the tail); regression tests incl. the same-message re-registration case and a fixture from the real 32-message pattern (replays to pi's exact 39-tool order)
 
 ## v0.0.60 — 2026-12-04
 

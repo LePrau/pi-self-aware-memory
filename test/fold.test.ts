@@ -196,17 +196,47 @@ test("triggered acknowledgement: byte-stable (transcript provenance; the model n
 test("foldAckText (model, takeover, exact estimated): the exact numbers ride the ack + the v0.0.5 resume line (model origin only)", () => {
 	assert.equal(
 		foldAckText({ origin: "model", tokensBefore: 90000, estimatedTokensAfter: 21000, fromExtension: true }),
-		"[sam-fold-ack] Fold complete (your fold_now call) — 90,000 tokens folded; the context now holds " +
+		"[sam-fold-ack] Fold complete (your fold_now call) — 90,000 tokens folded (freed ≈ 69,000); the context now holds " +
 			"SAM's takeover summary (goal + settlement lines) + ≈ 21,000 tokens. " +
 			"The settlement lines above are the surviving summaries; the raw span is banked (tombstone / sam_retrieve)." +
 			" Your turn was compacted — resume the work from the settlement lines above (stop if the task is done).",
 	);
 });
 
+test("foldAckText (v0.0.63, WISHLIST #2 — model + window): the freed amount and the post-fold window usage ride the ack", () => {
+	assert.equal(
+		foldAckText({ origin: "model", tokensBefore: 90000, estimatedTokensAfter: 21000, fromExtension: true, contextWindow: 200000 }),
+		"[sam-fold-ack] Fold complete (your fold_now call) — 90,000 tokens folded (freed ≈ 69,000); the context now holds " +
+			"SAM's takeover summary (goal + settlement lines) + ≈ 21,000 tokens (≈ 11% of the 200,000-token window). " +
+			"The settlement lines above are the surviving summaries; the raw span is banked (tombstone / sam_retrieve)." +
+			" Your turn was compacted — resume the work from the settlement lines above (stop if the task is done).",
+	);
+});
+
+test("foldAckText (v0.0.63 — post-fold under 1% of the window): the honest 'under 1%' instead of a rounded 0%", () => {
+	const t = foldAckText({ origin: "model", tokensBefore: 5000, estimatedTokensAfter: 500, fromExtension: true, contextWindow: 200000 });
+	assert.match(t, /\(freed ≈ 4,500\)/);
+	assert.match(t, /≈ 500 tokens \(under 1% of the 200,000-token window\)/);
+});
+
+test("foldAckText (v0.0.63 — degenerate window): a non-positive / non-finite window never fabricates a percentage, the freed amount still rides", () => {
+	for (const contextWindow of [0, -5, Number.NaN, null]) {
+		const t = foldAckText({ origin: "model", tokensBefore: 90000, estimatedTokensAfter: 21000, fromExtension: true, contextWindow });
+		assert.match(t, /\(freed ≈ 69,000\)/, `freed clause must ride (window=${contextWindow})`);
+		assert.ok(!t.includes("%"), `no percentage for a degenerate window (${contextWindow})`);
+	}
+});
+
+test("foldAckText (v0.0.63 — estimate not below tokensBefore): no freed clause (never a zero/negative freed amount)", () => {
+	const t = foldAckText({ origin: "model", tokensBefore: 500, estimatedTokensAfter: 500, fromExtension: true, contextWindow: 200000 });
+	assert.ok(!t.includes("freed"));
+	assert.match(t, /under 1% of the 200,000-token window/);
+});
+
 test("foldAckText (auto — v0.0.50: SAM's auto-fold after a settled close, the foldAfterClose dial's `auto` mode): the same resume contract as the model origin (the fold aborts the turn and the ack restarts it)", () => {
 	assert.equal(
 		foldAckText({ origin: "auto", tokensBefore: 90000, estimatedTokensAfter: 21000, fromExtension: true }),
-		"[sam-fold-ack] Fold complete (SAM's auto-fold (the foldAfterClose dial)) — 90,000 tokens folded; the context now holds " +
+		"[sam-fold-ack] Fold complete (SAM's auto-fold (the foldAfterClose dial)) — 90,000 tokens folded (freed ≈ 69,000); the context now holds " +
 			"SAM's takeover summary (goal + settlement lines) + ≈ 21,000 tokens. " +
 			"The settlement lines above are the surviving summaries; the raw span is banked (tombstone / sam_retrieve)." +
 			" Your turn was compacted — resume the work from the settlement lines above (stop if the task is done).",
@@ -220,6 +250,33 @@ test("foldAckText (user /compact, no estimated — the honest retention-tail phr
 			"SAM's takeover summary (goal + settlement lines) + the ≤20,000-token retention tail. " +
 			"The settlement lines above are the surviving summaries; the raw span is banked (tombstone / sam_retrieve).",
 	);
+});
+
+test("foldAckText (v0.0.63 follow-up — user /compact + window): the before-fold window usage rides (no exact post-fold estimate exists on this path)", () => {
+	assert.equal(
+		foldAckText({ origin: "user", tokensBefore: 120000, estimatedTokensAfter: null, fromExtension: true, contextWindow: 200000 }),
+		"[sam-fold-ack] Fold complete (the /compact command) — 120,000 tokens folded (≈ 60% of the 200,000-token window); the context now holds " +
+			"SAM's takeover summary (goal + settlement lines) + the ≤20,000-token retention tail. " +
+			"The settlement lines above are the surviving summaries; the raw span is banked (tombstone / sam_retrieve).",
+	);
+});
+
+test("foldAckText (v0.0.63 follow-up — native fold + window): the before-fold usage, rounded honestly", () => {
+	const t = foldAckText({ origin: "native", tokensBefore: 114700, estimatedTokensAfter: null, fromExtension: true, contextWindow: 200000 });
+	assert.match(t, /114,700 tokens folded \(≈ 57% of the 200,000-token window\)/);
+});
+
+test("foldAckText (v0.0.63 follow-up — before-fold over 100%): a stale/small window never renders a fake exact percentage", () => {
+	const t = foldAckText({ origin: "user", tokensBefore: 210000, estimatedTokensAfter: null, fromExtension: true, contextWindow: 200000 });
+	assert.match(t, /210,000 tokens folded \(over 100% of the 200,000-token window\)/);
+});
+
+test("foldAckText (v0.0.63 follow-up — degenerate window on user folds): no percentage, the retention-tail phrase stands", () => {
+	for (const contextWindow of [0, -5, Number.NaN, null]) {
+		const t = foldAckText({ origin: "user", tokensBefore: 120000, estimatedTokensAfter: null, fromExtension: true, contextWindow });
+		assert.ok(!t.includes("%"), `no percentage for a degenerate window (${contextWindow})`);
+		assert.match(t, /the ≤20,000-token retention tail/);
+	}
 });
 
 test("foldAckText (native fold, takeover): pi's automatic fold named, exact tokensBefore", () => {

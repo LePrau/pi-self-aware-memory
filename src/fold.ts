@@ -237,12 +237,28 @@ export interface FoldAckPending {
  *  ack was not deferred (the honest phrase stands in).
  * facts.fromExtension — the takeover engaged (goal or settlement on the
  *  branch); false only for a truly empty branch or a takeover failure
- *  (F1: pi's own summary stands). */
+ *  (F1: pi's own summary stands).
+ * facts.contextWindow — the model window in tokens (v0.0.63, WISHLIST #2:
+ *  when the exact post-fold estimate AND the window are known, the ack
+ *  states the freed amount and the post-fold usage as a window
+ *  percentage — the model otherwise never learns how much headroom the
+ *  fold actually bought, and under-folds at high usage). Without an exact
+ *  post-fold estimate (user/native folds) the window still reports the
+ *  BEFORE-fold usage — the one exact number those folds have. Omitted /
+ *  null / non-positive ⇒ the pre-v0.0.63 rendering (absolute numbers only). */
+/** The window-usage phrasing for one token count (pure — shared by the
+ *  post-fold and before-fold percentage clauses). Callers guarantee a
+ *  finite positive window. */
+function windowUsagePhrase(tokens: number, window: number): string {
+	const pct = Math.round((tokens / window) * 100);
+	return pct < 1 ? "under 1%" : pct > 100 ? "over 100%" : `≈ ${pct}%`;
+}
 export function foldAckText(facts: {
 	origin: "model" | "user" | "native" | "auto";
 	tokensBefore: number;
 	estimatedTokensAfter: number | null;
 	fromExtension: boolean;
+	contextWindow?: number | null;
 }): string {
 	const who =
 		facts.origin === "model"
@@ -255,10 +271,30 @@ export function foldAckText(facts: {
 	const summary = facts.fromExtension
 		? "SAM's takeover summary (goal + settlement lines)"
 		: "the compaction summary";
+	const estimateKnown =
+		facts.estimatedTokensAfter !== null && Number.isFinite(facts.estimatedTokensAfter);
+	const windowKnown =
+		typeof facts.contextWindow === "number" && Number.isFinite(facts.contextWindow) && facts.contextWindow > 0;
+	// v0.0.63: the freed amount + post-fold window percentage (only with
+	// BOTH numbers — never a fabricated percentage, F3).
+	const freed =
+		estimateKnown && facts.estimatedTokensAfter! < facts.tokensBefore
+			? facts.tokensBefore - facts.estimatedTokensAfter!
+			: null;
 	const after =
-		facts.estimatedTokensAfter !== null && Number.isFinite(facts.estimatedTokensAfter)
-			? `≈ ${facts.estimatedTokensAfter.toLocaleString("en-US")} tokens`
+		estimateKnown
+			? `≈ ${facts.estimatedTokensAfter!.toLocaleString("en-US")} tokens` +
+				(windowKnown
+					? ` (${windowUsagePhrase(facts.estimatedTokensAfter!, facts.contextWindow!)} of the ${facts.contextWindow!.toLocaleString("en-US")}-token window)`
+					: "")
 			: "the ≤20,000-token retention tail";
+	// v0.0.63 follow-up: user/native folds have no exact post-fold size,
+	// but tokensBefore is exact — report the BEFORE-fold window usage
+	// (mutually exclusive with the freed clause above).
+	const beforeUsage =
+		!estimateKnown && windowKnown && Number.isFinite(facts.tokensBefore) && facts.tokensBefore > 0
+			? ` (${windowUsagePhrase(facts.tokensBefore, facts.contextWindow!)} of the ${facts.contextWindow!.toLocaleString("en-US")}-token window)`
+			: "";
 	const tail = facts.fromExtension
 		? "The settlement lines above are the surviving summaries; the raw span is banked (tombstone / sam_retrieve)."
 		: "The compaction summary above carries the surviving context; the raw span is banked (tombstone / sam_retrieve).";
@@ -271,8 +307,9 @@ export function foldAckText(facts: {
 		? " Your turn was compacted — resume the work from the settlement lines above (stop if the task is done)."
 		: "";
 	return (
-		`${FOLD_ACK_MARKER} Fold complete (${who}) — ${facts.tokensBefore.toLocaleString("en-US")} tokens folded; ` +
-		`the context now holds ${summary} + ${after}. ` +
+		`${FOLD_ACK_MARKER} Fold complete (${who}) — ${facts.tokensBefore.toLocaleString("en-US")} tokens folded` +
+		(freed !== null ? ` (freed ≈ ${freed.toLocaleString("en-US")})` : beforeUsage) +
+		`; the context now holds ${summary} + ${after}. ` +
 		tail +
 		resume
 	);
