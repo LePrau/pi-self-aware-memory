@@ -106,11 +106,11 @@ export const SAM_DIALS: readonly SamDialDef[] = [
 	{ key: "auditTimeoutFullMs", envKey: "SAM_AUDIT_TIMEOUT_FULL_MS", kind: "int", default: () => SAM_AUDIT_TIMEOUT_DEFAULT_MS, min: 1, ms: true, timeoutFallback: true, menuLabel: "audit timeout (full)", description: "how long a full audit may run (falls back to the shared one)", group: "limits and timeouts" },
 	{ key: "retireChars", envKey: "SAM_RETIRE_CHARS", kind: "int", default: () => RETIRE_THRESHOLD_CHARS_DEFAULT, min: 1, menuLabel: "retire-offer threshold (chars)", description: "when you get the offer to retire old closed units", group: "limits and timeouts" },
 	{ key: "pressureHeadroom", envKey: "SAM_PRESSURE_HEADROOM", kind: "int", default: () => PRESSURE_HEADROOM_TOKENS, min: 1, menuLabel: "pressure headroom (tokens)", description: "how close to pi's compaction line counts as under pressure", group: "nudges" },
-	{ key: "orphanKeep", envKey: "SAM_ORPHAN_KEEP", kind: "int", default: () => ORPHAN_KEEP_DEFAULT, min: 0, menuLabel: "orphan spans kept per fold", description: "how many unfinished work spans the summary keeps at a fold", group: "fold" },
+	{ key: "orphanKeep", envKey: "SAM_ORPHAN_KEEP", kind: "int", default: () => ORPHAN_KEEP_DEFAULT, min: 0, menuLabel: "orphan spans kept per fold", description: "how many unfinished work spans the summary keeps at a fold", group: "limits and timeouts" },
 	{ key: "nudge", envKey: "SAM_NUDGE", kind: "onoff", default: () => true, menuLabel: "nudge on context pressure", description: "the mid-session ask to checkpoint work before pressure builds", group: "nudges" },
 	{ key: "nudgeReasoningChars", envKey: "SAM_NUDGE_REASONING_CHARS", kind: "int", default: () => DEFAULT_REASONING_CHARS, min: 1, menuLabel: "nudge reasoning floor (chars)", description: "how much thinking since the last checkpoint triggers the nudge", group: "limits and timeouts" },
 	{ key: "nudgeReasoningCalls", envKey: "SAM_NUDGE_REASONING_CALLS", kind: "int", default: () => DEFAULT_REASONING_CALLS, min: 1, menuLabel: "nudge reasoning floor (tool calls)", description: "how many tool calls since the last checkpoint trigger the nudge", group: "limits and timeouts" },
-	{ key: "foldAfterClose", envKey: "SAM_FOLD_AFTER_CLOSE", kind: "enum", default: () => "half", enumValues: ["off", "band", "half", "always", "auto"], menuLabel: "fold after close", description: "fold offer after a settled close — off, band, half (default), always, auto", group: "fold" },
+	{ key: "foldAfterClose", envKey: "SAM_FOLD_AFTER_CLOSE", kind: "enum", default: () => "half", enumValues: ["off", "band", "half", "always", "auto"], menuLabel: "fold after close", description: "fold offer after a settled close — off, band, half (default), always, auto", group: "nudges" },
 	{ key: "statusLine", envKey: "SAM_STATUS_LINE", kind: "onoff", default: () => true, menuLabel: "context status line", description: "the live context bar under pi's status line", group: "main", top: true },
 	{ key: "prechecks", envKey: "SAM_PRECHECKS", kind: "onoff", default: () => true, menuLabel: "stub pre-checks", description: "deterministic cheap checks at close time (read-only git/ls/sed)", group: "audit" },
 ];
@@ -121,7 +121,6 @@ export const SAM_DIALS: readonly SamDialDef[] = [
 export const SAM_SETTING_GROUPS: readonly { name: string; description: string }[] = [
 	{ name: "audit", description: "verbosity of self-correction — how thoroughly closed units are checked" },
 	{ name: "runtime", description: "compatibility — which implementation the audit/fold machinery uses" },
-	{ name: "fold", description: "summarization details — what happens at a fold" },
 	{ name: "nudges", description: "model reminder settings — when the session is reminded to checkpoint" },
 	{ name: "limits and timeouts", description: "numeric limits and timeout budgets" },
 ];

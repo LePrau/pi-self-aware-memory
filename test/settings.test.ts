@@ -307,7 +307,7 @@ test("every dial carries a group; exactly one top dial (the status line, first i
 	assert.equal(tops.length, 1, "one top dial");
 	assert.equal(tops[0].key, "statusLine");
 	const names = new Set(SAM_SETTING_GROUPS.map((g) => g.name));
-	assert.deepEqual([...names], ["audit", "runtime", "fold", "nudges", "limits and timeouts"], "the groups, in menu order");
+	assert.deepEqual([...names], ["audit", "runtime", "nudges", "limits and timeouts"], "the groups, in menu order");
 	for (const d of SAM_DIALS) {
 		if (!d.top) assert.ok(names.has(d.group), `${d.key}: the group is one of the menu groups`);
 	}
