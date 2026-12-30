@@ -23,8 +23,11 @@
  *  - files: `file <claim> exists at <p> [and <p2>…]` (multiple matches: up
  *    to 3 listed + `(+N more)`, NO line extract) · v0.0.59: every miss —
  *    existence, line and range claims alike — folds into ONE line `N files
- *    could not cheaply be found (checked: workspace root, known repos incl.
- *    file index): a, b, … +M more` (in stub order, first 10 names)
+ *    could not cheaply be found (checked: …): a, b, c` (in stub order,
+ *    first 3 names; v0.0.64: the rest as one sentence "M more files could
+ *    not be cheaply found") · v0.0.64: relative claims are probed under
+ *    every `cd <dir>` as well (plain directories included; the git file
+ *    index stays repo-only)
  *  - v0.0.59 repos: ONE batched `rev-parse --show-toplevel` over all
  *    discovered candidates, deduped on the printed root; files the direct
  *    probe misses are looked up with ONE `git ls-files --cached --others
@@ -232,8 +235,10 @@ const NO_CHEAP = "— no cheap result";
 
 /** v0.0.59: the most paths shown per multi-hit file line. */
 const MAX_HITS_SHOWN = 3;
-/** v0.0.59: the most names shown in the folded misses line. */
-const MAX_MISSES_SHOWN = 10;
+/** v0.0.64: the most names shown in the folded misses line (was 10 —
+ *  shortened; the overflow reads as one sentence, "N more files could not
+ *  be cheaply found"). */
+const MAX_MISSES_SHOWN = 3;
 /** v0.0.59: the most values shown per category in the candidates line. */
 const MAX_CANDIDATES_SHOWN = 5;
 
@@ -473,8 +478,11 @@ export async function runPrechecks(
 			// any other relative claim; one hit-set per claim, absolute wins)
 			value = value.replace(/^[A-Za-z]:[\\/]/, "").replace(/^\//, "");
 		}
-		// 2. workspace root + every valid repo root (relative claim)
-		const roots = [workspaceRoot, ...validRepos.filter((r) => r !== workspaceRoot)];
+		// 2. workspace root + every valid repo root + every `cd` dir
+		//    (relative claim — v0.0.64: cd dirs are probe roots too, plain
+		//    directories included; only the git file index stays repo-only)
+		const cdRoots = discovery.cdDirs.flatMap((d) => tildeVariants(d, opts.home));
+		const roots = [...new Set([workspaceRoot, ...validRepos.filter((r) => r !== workspaceRoot), ...cdRoots])];
 		const candidates = [...new Set(roots.map((root) => `${root}/${value}`))];
 		// trailing `true`: a claim where every candidate misses must still
 		// exit 0 (the misses are the EXPECTED negative, not a hard error)
@@ -603,8 +611,14 @@ export async function runPrechecks(
 	entries.push(...fileEntries);
 	if (missed.length > 0) {
 		const names = [...new Set(missed.sort((a, b) => a.at - b.at).map((m) => m.claim))];
-		const scope = validRepos.length > 0 ? "workspace root, known repos incl. file index" : "workspace root";
-		entries.push(`- ${names.length} file${names.length === 1 ? "" : "s"} could not cheaply be found (checked: ${scope}): ${capped(names, MAX_MISSES_SHOWN)}`);
+		// v0.0.64: shorter — first 3 names, then one sentence for the rest
+		const scopeParts = ["workspace root"];
+		if (validRepos.length > 0) scopeParts.push("known repos incl. file index");
+		if (discovery.cdDirs.length > 0) scopeParts.push("cd dirs");
+		const shown = names.slice(0, MAX_MISSES_SHOWN).join(", ");
+		const rest = names.length - MAX_MISSES_SHOWN;
+		const tail = rest > 0 ? ` \u2014 ${rest} more file${rest === 1 ? "" : "s"} could not be cheaply found` : "";
+		entries.push(`- ${names.length} file${names.length === 1 ? "" : "s"} could not cheaply be found (checked: ${scopeParts.join(", ")}): ${shown}${tail}`);
 	}
 
 	/* — v0.0.59: the positive-only ledger lines (sam ids, unit refs) — */

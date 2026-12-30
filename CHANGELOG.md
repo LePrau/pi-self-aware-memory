@@ -3,6 +3,10 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.65 — 2026-12-30
+
+- feature: improved pre-check (WISHLIST HIGH, added 2026-12-05): the folded misses line now shows the first 3 names, then one sentence for the rest ("N more files could not be cheaply found") instead of 10 names + `+M more`; every `cd <dir>` target (bare relative names included, resolved against the session cwd) is now a probe root for relative file claims, so `cd` into a plain, non-git directory counts too (the git file index stays repo-only). The misses line's checked-scope names the cd dirs when present
+
 ## v0.0.64 — 2026-12-30
 
 - feature: new `bandAuditDepth` setting (`SAM_AUDIT_BAND_DEPTH`) — the audit depth `auto` uses close to the compaction line (at/above the watch line W−2R), previously hard-coded to `light`. Default stays `light` (the band contract: one turn, no tool calls); set `medium` or `full` for models that can afford deeper audits near the fold line. Pairs with the existing `calmAuditDepth` (`full` below the band + `medium` in the band is now expressible). The `auto` upgrade ceiling is the higher of the calm and band levels

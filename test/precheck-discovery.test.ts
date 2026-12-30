@@ -15,7 +15,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { repoDirsOfCommand, resolvePath, discoverFromSession } from "../src/precheck-discovery.ts";
+import { repoDirsOfCommand, cdDirsOfCommand, resolvePath, discoverFromSession } from "../src/precheck-discovery.ts";
 import type { RawEntry } from "../src/branchaudit.ts";
 
 /* ── repoDirsOfCommand (unit) ────────────────────────────────────────────── */
@@ -38,6 +38,17 @@ test("repoDirsOfCommand: git -C wins over cd in the same command; --git-dir/--wo
 	// space in a dir name is not in the token class — no candidate (limitation);
 	// the claim then simply stays unresolved, which is the safe behaviour
 	assert.deepEqual(repoDirsOfCommand('git -C "/w/e f" status'), []);
+});
+
+test("cdDirsOfCommand (v0.0.64): every cd, regardless of git -C precedence; relative targets resolve against the session cwd", () => {
+	assert.deepEqual(cdDirsOfCommand("cd /w/a && git -C /w/b log", "/workspace"), ["/w/a"], "the cd is kept even when git -C wins the repo candidate");
+	assert.deepEqual(cdDirsOfCommand("cd /w/a && cd /w/b && ls", "/workspace"), ["/w/a", "/w/b"], "all cd targets, command order");
+	assert.deepEqual(cdDirsOfCommand("cd sub && ls", "/workspace"), ["/workspace/sub"], "relative cd resolves against the session cwd");
+	assert.deepEqual(cdDirsOfCommand("cd ../up && ls", "/workspace/x"), ["/workspace/up"], ".. normalizes against the session cwd");
+	assert.deepEqual(cdDirsOfCommand("cd /w/a && cd /w/a && ls", "/workspace"), ["/w/a"], "deduped");
+	assert.deepEqual(cdDirsOfCommand("git status", "/workspace"), []);
+	assert.deepEqual(cdDirsOfCommand("cd ~/x && ls", "/workspace"), ["~/x"], "~ passes through untouched");
+	assert.deepEqual(cdDirsOfCommand("cd $HOME/x && ls", "/workspace"), [], "variable-indirected dirs out of scope");
 });
 
 test("repoDirsOfCommand: no git, no cd → none; variable-indirected dirs out of scope; windows paths", () => {
@@ -72,6 +83,19 @@ const bash = (command: string): Block => ({ type: "toolCall", name: "bash", argu
 const fileTool = (name: "write" | "edit" | "read", path: string): Block => ({ type: "toolCall", name, arguments: { path } });
 const header = (cwd: string): RawEntry => ({ id: id(), type: "session", cwd, version: 1 });
 const compaction = (summary: string): RawEntry => ({ id: id(), type: "compaction", summary });
+
+test("discoverFromSession (v0.0.64): cdDirs — every cd target, most-recent-first, deduped, post-fold only", () => {
+	const entries: RawEntry[] = [
+		header("/workspace"),
+		assistant(bash("cd /w/pre-fold && ls")),
+		compaction("summary"),
+		assistant(bash("cd /w/old && ls")),
+		assistant(bash("cd sub && ls")),
+		assistant(bash("cd /w/old && git -C /w/repo log")),
+	];
+	const d = discoverFromSession(entries, "/workspace");
+	assert.deepEqual(d.cdDirs, ["/w/old", "/workspace/sub"], "deduped by last touch, most-recent-first; relative resolved; pre-fold ignored");
+});
 
 test("discoverFromSession: last-fold window — pre-fold tool calls are ignored", () => {
 	const entries: RawEntry[] = [

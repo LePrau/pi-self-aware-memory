@@ -33,6 +33,7 @@ const discovery: Discovery = {
 		{ absPath: W + "/CURRENT_TASK.md", lastTool: "write", lastEntryIndex: 2 },
 		{ absPath: EXT + "/src/x.ts", lastTool: "edit", lastEntryIndex: 4 },
 	],
+	cdDirs: [],
 	cwd: W,
 	scanStart: 0,
 };
@@ -326,6 +327,7 @@ test("v0.0.59 validity: candidates are deduped on the repo root — a subdirecto
 			{ path: "/r/ggml", lastEntryIndex: 1, evidence: "cd /r/ggml && ls" },
 		],
 		files: [],
+		cdDirs: [],
 		cwd: W,
 		scanStart: 0,
 	};
@@ -436,7 +438,7 @@ test("files: absolute claims — literal path first, relative fallback, one entr
 
 const HOME = "/home/u";
 const noteFact = (type: string, value: string, note: string): ParsedFact => ({ type, value, spec: "", at: 0, note });
-const oneRepo = (path: string): Discovery => ({ repos: [{ path, lastEntryIndex: 1, evidence: "cd " + path }], files: [], cwd: W, scanStart: 0 });
+const oneRepo = (path: string): Discovery => ({ repos: [{ path, lastEntryIndex: 1, evidence: "cd " + path }], files: [], cdDirs: [], cwd: W, scanStart: 0 });
 
 test("v0.0.57 tilde: a `~/…` repo is validated raw first, then expanded — the expanded one is used", async () => {
 	const script = new Map<string, RunResult>();
@@ -539,7 +541,7 @@ test("v0.0.59 index lookup: a bare name the direct probe misses is found in the 
 	script.set(c.validate([R, W]), ok(R));
 	script.set(c.probe([W + "/models.h", R + "/models.h"]), ok(""));
 	script.set(c.lsFiles(R, ["models.h"]), ok("src/models/models.h"));
-	const disc: Discovery = { repos: [{ path: R, lastEntryIndex: 2, evidence: "cd " + R }, { path: W, lastEntryIndex: 1, evidence: "session cwd" }], files: [], cwd: W, scanStart: 0 };
+	const disc: Discovery = { repos: [{ path: R, lastEntryIndex: 2, evidence: "cd " + R }, { path: W, lastEntryIndex: 1, evidence: "session cwd" }], files: [], cdDirs: [], cwd: W, scanStart: 0 };
 	const r = await runPrechecks([fact("file", "models.h")], disc, scripted(script), clock);
 	assert.ok(r.block.includes(`- file models.h exists at ${R}/src/models/models.h`), r.block);
 	assert.equal(r.negatives, 0);
@@ -576,7 +578,7 @@ test("v0.0.59 index lookup: ONE ls-files call per repo carries every name still 
 	script.set(c.lsFiles(R, ["a.h", "b.cpp", "c.py"]), ok("x/a.h"));
 	script.set(c.lsFiles("/w/two", ["a.h", "b.cpp", "c.py"]), ok("y/b.cpp"));
 	const base = scripted(script);
-	const disc: Discovery = { repos: [{ path: R, lastEntryIndex: 2, evidence: "" }, { path: "/w/two", lastEntryIndex: 1, evidence: "" }], files: [], cwd: W, scanStart: 0 };
+	const disc: Discovery = { repos: [{ path: R, lastEntryIndex: 2, evidence: "" }, { path: "/w/two", lastEntryIndex: 1, evidence: "" }], files: [], cdDirs: [], cwd: W, scanStart: 0 };
 	const r = await runPrechecks(["a.h", "b.cpp", "c.py"].map((n) => fact("file", n)), disc, async (cmd) => (seen.push(cmd), base(cmd)), clock);
 	assert.equal(seen.filter((x) => x.includes(" ls-files ")).length, 2, "one index lookup per repo root");
 	assert.ok(r.block.includes(`- file a.h exists at ${R}/x/a.h`));
@@ -634,15 +636,35 @@ test("v0.0.59 unit refs: resolved from the SAM ledger, positive-only", async () 
 	assert.ok(!r.block.includes("u99"), r.block);
 });
 
-test("v0.0.59 misses line: stub order, the first 10 names, then `+N more`; file-line/range misses join it by their claim", async () => {
+test("v0.0.64 misses line: stub order, the first 3 names, then one sentence for the rest; file-line/range misses join it by their claim", async () => {
 	const names = Array.from({ length: 12 }, (_, i) => `f${i}.c`);
 	const script = new Map<string, RunResult>([[c.validate([R]), ok(R)]]);
 	for (const n of names) script.set(c.probe([W + "/" + n, R + "/" + n]), ok(""));
 	const facts = [...names.slice(0, 11).map((n, i) => factAt("file", n, i * 10)), factAt("file-line", "f11.c:5", 200)];
 	const r = await runPrechecks(facts, oneRepo(R), scripted(script), clock);
 	assert.ok(
-		r.block.includes("- 12 files could not cheaply be found (checked: workspace root, known repos incl. file index): f0.c, f1.c, f2.c, f3.c, f4.c, f5.c, f6.c, f7.c, f8.c, f9.c +2 more"),
+		r.block.includes("- 12 files could not cheaply be found (checked: workspace root, known repos incl. file index): f0.c, f1.c, f2.c \u2014 9 more files could not be cheaply found"),
 		r.block,
 	);
 	assert.equal(r.negatives, 11, "negatives keep their meaning: refuted existence claims (the line ref was never an existence claim)");
+});
+
+test("v0.0.64 misses line: 3 or fewer names — all listed, no overflow sentence", async () => {
+	const script = new Map<string, RunResult>([[c.validate([R]), ok(R)]]);
+	for (const n of ["a.c", "b.c", "c.c"]) script.set(c.probe([W + "/" + n, R + "/" + n]), ok(""));
+	const r = await runPrechecks(["a.c", "b.c", "c.c"].map((n, i) => factAt("file", n, i * 10)), oneRepo(R), scripted(script), clock);
+	assert.ok(r.block.includes("- 3 files could not cheaply be found (checked: workspace root, known repos incl. file index): a.c, b.c, c.c"), r.block);
+	assert.ok(!r.block.includes("more files could not be cheaply found"), r.block);
+});
+
+test("v0.0.64 cd dirs: relative claims are probed under `cd` dirs too (plain directories included); the scope line names them", async () => {
+	const CD = "/plain/scratch";
+	const disc: Discovery = { repos: [{ path: R, lastEntryIndex: 1, evidence: "" }], files: [], cdDirs: [CD], cwd: W, scanStart: 0 };
+	const script = new Map<string, RunResult>([[c.validate([R]), ok(R)]]);
+	script.set(c.probe([W + "/scratch-notes.txt", R + "/scratch-notes.txt", CD + "/scratch-notes.txt"]), ok(`HIT ${CD}/scratch-notes.txt`));
+	script.set(c.probe([W + "/missing.txt", R + "/missing.txt", CD + "/missing.txt"]), ok(""));
+	const r = await runPrechecks([fact("file", "scratch-notes.txt"), fact("file", "missing.txt")], disc, scripted(script), clock);
+	assert.ok(r.block.includes(`- file scratch-notes.txt exists at ${CD}/scratch-notes.txt`), r.block);
+	assert.ok(r.block.includes("- 1 file could not cheaply be found (checked: workspace root, known repos incl. file index, cd dirs): missing.txt"), r.block);
+	assert.equal(r.negatives, 1);
 });
