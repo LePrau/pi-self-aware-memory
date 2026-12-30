@@ -6644,13 +6644,17 @@ function samSettingsMainRows(ctx: ExtensionCommandContext): SamSettingsMenuRow[]
 		description: g.description,
 		group: g.name,
 		kind: "group",
+		indent: 6, // containers read one level deeper than the top dial
 	}));
 	return [...top, ...groups];
 }
 
-/** One group's submenu: its dials, in registry order. */
+/** One group's submenu: its dials, in registry order — indented one
+ *  level deeper than the main menu, so the depth reads visually. */
 function samSettingsGroupRows(ctx: ExtensionCommandContext, group: string): SamSettingsMenuRow[] {
-	return samSettingsRows(ctx).filter((r) => !r.top && r.group === group);
+	return samSettingsRows(ctx)
+		.filter((r) => !r.top && r.group === group)
+		.map((r) => ({ ...r, indent: 6 }));
 }
 
 /**
@@ -7273,6 +7277,8 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 						const r = (tui as SamTui | null)?.terminal?.rows;
 						return typeof r === "number" && Number.isFinite(r) && r > 0 ? r : 40;
 					},
+					// the level title (pi's /login selector pattern)
+					view.level === "group" ? `SAM settings — ${view.group}` : undefined,
 				),
 			{ overlay: true, overlayOptions: { width: "100%", anchor: "bottom-left" } },
 		);

@@ -170,3 +170,26 @@ test("the settings menu: a group row opens the submenu (no value rendering)", ()
 	menu.handleInput("enter"); // confirm → open the runtime submenu
 	assert.deepStrictEqual(result, { kind: "open", group: "runtime" }, "confirm on a group row opens its submenu");
 });
+
+test("the settings menu: indented rows render one level deeper (submenu depth)", () => {
+	const rows = [
+		{ key: "statusLine", label: "context status line", valueText: "on", sourceText: "default", description: "the live context bar", top: true },
+		{ key: "group:audit", label: "audit", valueText: "", sourceText: "", description: "verbosity of self-correction", group: "audit", kind: "group", indent: 6 },
+		{ key: "auditDepth", label: "audit depth", valueText: "auto", sourceText: "default", description: "how thoroughly", group: "audit", indent: 6 },
+	];
+	const menu = new SamSettingsMenu(pressKeys([]), rows, () => undefined);
+	const lines = menu.render(100);
+	assert.ok(lines.some((l) => l.startsWith("    >context status line:")), "the top dial stays at the base indent");
+	assert.ok(lines.some((l) => l.startsWith("       audit ›")), "a group row indents one level deeper (pad + cursor column)");
+	assert.ok(lines.some((l) => l.startsWith("       audit depth:")), "a submenu dial indents one level deeper");
+});
+
+test("the settings menu: a level title names the current submenu (pi's /login selector pattern)", () => {
+	const rows = [
+		{ key: "auditDepth", label: "audit depth", valueText: "auto", sourceText: "default", description: "how thoroughly", group: "audit", indent: 6 },
+	];
+	const menu = new SamSettingsMenu(pressKeys([]), rows, () => undefined, undefined, "SAM settings — audit");
+	assert.ok(menu.render(100)[1].includes("SAM settings — audit"), "the header names the submenu level");
+	const main = new SamSettingsMenu(pressKeys([]), rows, () => undefined);
+	assert.ok(main.render(100)[1].includes("self-aware-memory section"), "the default title names the settings section");
+});

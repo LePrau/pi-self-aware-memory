@@ -167,6 +167,9 @@ export interface SamSettingsMenuRow {
 	/** "group" rows are submenu entries: confirm/save opens the submenu
 	 *  named by `group` (no value/source rendering). */
 	kind?: "dial" | "group";
+	/** Leading spaces for the row (default 4) — one level deeper (6) for
+	 *  submenu entries and submenu dials, so the depth reads visually. */
+	indent?: number;
 }
 
 export type SamSettingsMenuResult =
@@ -192,6 +195,7 @@ export class SamSettingsMenu {
 	 * terminals — the same getRows wiring as the report); absent in the
 	 * tests and on any surface without a terminal ⇒ no windowing */
 	private getRows?: () => number;
+	private title: string;
 	private cursor = 0;
 	private closed = false;
 
@@ -201,11 +205,15 @@ export class SamSettingsMenu {
 		onDone: (result: SamSettingsMenuResult) => void,
 		/** v0.0.49+: the live terminal height (optional — see the field) */
 		getRows?: () => number,
+		/** The level title (pi's /login selector pattern — the current
+		 *  level is named, e.g. "SAM settings — audit"). */
+		title?: string,
 	) {
 		this.keybindings = keybindings;
 		this.rows = rows;
 		this.onDone = onDone;
 		this.getRows = getRows;
+		this.title = title ?? "SAM settings — self-aware-memory section of pi's settings.json";
 	}
 
 	render(width: number): string[] {
@@ -215,7 +223,7 @@ export class SamSettingsMenu {
 		// its own (the int-dial editor path still gets pi's native one).
 		const lines: string[] = [
 			"─".repeat(Math.max(width, 1)),
-			"  SAM settings — self-aware-memory section of pi's settings.json",
+			`  ${this.title}`,
 			"",
 		];
 		// v0.0.49+: window the dial list to the terminal when it does not
@@ -238,10 +246,11 @@ export class SamSettingsMenu {
 			if (!r.top && r.kind !== "group" && r.group !== undefined && r.group !== prev?.group) {
 				lines.push(`  ${r.group}`);
 			}
+			const pad = " ".repeat(r.indent ?? 4);
 			if (r.kind === "group") {
-				lines.push(`    ${i === this.cursor ? ">" : " "}${r.label} ›`);
+				lines.push(`${pad}${i === this.cursor ? ">" : " "}${r.label} ›`);
 			} else {
-				lines.push(`    ${i === this.cursor ? ">" : " "}${r.label}: ${r.valueText}  [${r.sourceText}]`);
+				lines.push(`${pad}${i === this.cursor ? ">" : " "}${r.label}: ${r.valueText}  [${r.sourceText}]`);
 			}
 		}
 		lines.push("");
