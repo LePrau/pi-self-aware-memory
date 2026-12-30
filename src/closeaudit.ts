@@ -550,6 +550,22 @@ export function bandAuditDepthOf(env: Record<string, string | undefined>): "ligh
 }
 
 /**
+ * AUDIT REPORT CHANNEL (json-stream--audit branch, Paul 2026-12-30):
+ * `SAM_AUDIT_STREAM` — how the audit child reports back. "json" (the
+ * branch default): the child runs `--mode json` and the parent parses the
+ * live event stream (KV stamp, ticker phases, thinking bank). "file":
+ * the child runs in print mode and the parent reads the fork file only
+ * (the verdict source either way; the ticker degrades to the fork-file
+ * poll's tool-call count — no stream features). Anything else (unset /
+ * blank / garbage) ⇒ "json" (fail-safe — the branch default).
+ */
+export function auditStreamModeOf(env: Record<string, string | undefined>): "json" | "file" {
+	const raw = samEffectiveRaw("SAM_AUDIT_STREAM", env); // in-session > env > settings > default
+	if (raw === "file") return "file";
+	return "json";
+}
+
+/**
  * D8 auto trigger (total, pure): at/above the band (zone "watch" or
  * "action" — ≥ W−2R, the same band the D7 nudge knows) the audit runs
  * at the BAND-ZONE LEVEL (v0.0.64, SAM_AUDIT_BAND_DEPTH — LIGHT by

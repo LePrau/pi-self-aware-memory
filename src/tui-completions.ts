@@ -41,7 +41,7 @@ export const SAM_COMPLETION_SUBCOMMANDS: SamCompletionItem[] = [
  * stay in sync). 2026-11-27: allowUpgrade (SAM_AUDIT_ALLOW_UPGRADE, onoff,
  * default on). */
 export const SAM_SETTINGS_COMPLETIONS: SamCompletionItem[] = (
-	"auditDepth allowUpgrade calmAuditDepth bandAuditDepth forkMode summaryMode auditTimeoutMs auditTimeoutMediumMs auditTimeoutFullMs retireChars pressureHeadroom orphanKeep nudge nudgeReasoningChars nudgeReasoningCalls statusLine prechecks foldAfterClose" // v0.0.50: the fold-after-close dial (off|band|half|always|auto); 2026-11-27: allowUpgrade; v0.0.64: bandAuditDepth
+	"auditDepth allowUpgrade calmAuditDepth bandAuditDepth auditStream forkMode summaryMode auditTimeoutMs auditTimeoutMediumMs auditTimeoutFullMs retireChars pressureHeadroom orphanKeep nudge nudgeReasoningChars nudgeReasoningCalls statusLine prechecks foldAfterClose" // v0.0.50: the fold-after-close dial (off|band|half|always|auto); 2026-11-27: allowUpgrade; v0.0.64: bandAuditDepth; json-stream--audit: auditStream
 )
 	.split(" ")
 	.map((k) => ({ value: `settings ${k}`, label: k, description: "dial" }));

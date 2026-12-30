@@ -28,6 +28,7 @@ import {
 	auditTimeoutMsForDepth, // v0.0.14: per-depth hard budgets
 	calmAuditDepthOf, // v0.0.14: the calm-zone level (SAM_AUDIT_CALM_DEPTH)
 	bandAuditDepthOf, // v0.0.64: the band-zone level (SAM_AUDIT_BAND_DEPTH)
+	auditStreamModeOf, // json-stream--audit: the audit report channel (SAM_AUDIT_STREAM)
 	SAM_AUDIT_TIMEOUT_DEFAULT_MS,
 	SAM_AUDIT_TIMEOUT_MAX_MS,
 	classifyReClose,
@@ -264,6 +265,14 @@ test("calmAuditDepthOf: the below-band auto level as a SETTING (SAM_AUDIT_CALM_D
 	assert.equal(calmAuditDepthOf({ SAM_AUDIT_CALM_DEPTH: "" }), "medium", "blank ⇒ fail-safe medium");
 	assert.equal(calmAuditDepthOf({ SAM_AUDIT_CALM_DEPTH: "light" }), "light", "v0.0.44: light is a valid calm value (the user can set light in two places)");
 	assert.equal(calmAuditDepthOf({ SAM_AUDIT_CALM_DEPTH: "bogus" }), "medium", "garbage ⇒ fail-safe medium");
+});
+
+test("auditStreamModeOf: the audit report channel as a SETTING (SAM_AUDIT_STREAM — json default, file ⇒ fork-file only, garbage ⇒ json)", () => {
+	assert.equal(auditStreamModeOf({}), "json", "unset ⇒ json (the branch default)");
+	assert.equal(auditStreamModeOf({ SAM_AUDIT_STREAM: "json" }), "json");
+	assert.equal(auditStreamModeOf({ SAM_AUDIT_STREAM: "file" }), "file");
+	assert.equal(auditStreamModeOf({ SAM_AUDIT_STREAM: "" }), "json", "blank ⇒ fail-safe json");
+	assert.equal(auditStreamModeOf({ SAM_AUDIT_STREAM: "bogus" }), "json", "garbage ⇒ fail-safe json");
 });
 
 test("autoAuditDepth: below the band the calm-zone level applies; the band rung stays light; the depth dial still wins outright", () => {

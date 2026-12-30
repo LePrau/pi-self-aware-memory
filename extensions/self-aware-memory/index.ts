@@ -220,6 +220,7 @@ import {
 	auditTimeoutMsForDepth, // v0.0.14: per-depth hard budgets (medium/full dials)
 	calmAuditDepthOf, // v0.0.14: the calm-zone level (SAM_AUDIT_CALM_DEPTH)
 	bandAuditDepthOf, // v0.0.64: the band-zone level (SAM_AUDIT_BAND_DEPTH)
+	auditStreamModeOf, // json-stream--audit: the audit report channel (SAM_AUDIT_STREAM: json | file)
 	PREPARE_CHILD_DEFAULT_TIMEOUT_MS,
 	classifyReClose,
 	lastCloseRecord,
@@ -5173,16 +5174,21 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 			}, CHILD_PROGRESS_POLL_MS);
 		}
 		let audit: { code: number | null; stdout: string; stderr: string; timedOut: boolean };
-		// json-stream--audit branch: the audit child runs with `--mode json` —
-		// pi's JSONL event stream on stdout, parsed LIVE by the stream below
-		// (no fork-file polling for the KV state / first thinking; the fork
-		// file stays the source of the VERDICT — v4-plan §2.3, unchanged). The
-		// close line warns on a COLD first request (a full prefill — the
-		// 2026-12-18 investigation's measured Qube failure); the stamp (cold
-		// OR warm) is banked in the sam/audit-kv ledger entry on every path
-		// after the child ran. Fail-open: a stream callback error never breaks
-		// the close.
-		const kvStream = createAuditStream({
+		// json-stream--audit branch: SAM_AUDIT_STREAM picks the report
+		// channel — "json" (default): the audit child runs with `--mode
+		// json` and the parent parses the live event stream (KV stamp,
+		// ticker phases, thinking bank); "file": the child runs in print
+		// mode and the parent reads the fork file only — the ticker then
+		// degrades to the fork-file poll's tool-call count, no stream
+		// features. The fork file stays the source of the VERDICT either
+		// way (v4-plan §2.3, unchanged). The close line warns on a COLD
+		// first request (a full prefill — the 2026-12-18 investigation's
+		// measured Qube failure); the stamp (cold OR warm) is banked in
+		// the sam/audit-kv ledger entry on every json path after the
+		// child ran. Fail-open: a stream callback error never breaks the
+		// close.
+		const useJsonStream = auditStreamModeOf(process.env) === "json";
+		const kvStream = useJsonStream ? createAuditStream({
 			onFirstUsage: (kv) => {
 				if (kvStateOf(kv) !== "cold") return;
 				try {
@@ -5204,14 +5210,17 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				// poll above stays as the fallback for anything the stream misses).
 				renderProgress(kvStream.telemetry.toolCalls);
 			},
-		});
+		}) : undefined;
 		try {
-			audit = await closeAuditRunner.run(auditChildArgs(cli, baseArgs, handoff.forkFile, instruction, modelRefOf(ctx), parentToolLoadoutOf(ctx), "json"), {
+			audit = await closeAuditRunner.run(auditChildArgs(cli, baseArgs, handoff.forkFile, instruction, modelRefOf(ctx), parentToolLoadoutOf(ctx), useJsonStream ? "json" : "print"), {
 				timeoutMs,
 				label: `close-audit-u${unit.unitId}`,
 				signal,
-				// json-stream--audit: each complete stdout line → the live stream.
+				// json-stream--audit: each complete stdout line → the live
+				// stream (json mode only — print-mode stdout is the answer
+				// text, not events, and is ignored here).
 				onEvent: (line) => {
+					if (!useJsonStream || kvStream === undefined) return;
 					try {
 						kvStream.handleLine(line);
 					} catch {
@@ -5251,9 +5260,9 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 		// and is the operator's data (F1 honesty: record what the child actually
 		// did). Cold OR warm — the ledger entry is the chronic-detection record;
 		// the close line warns on cold only.
-		const kv = kvStream.telemetry.firstAssistantUsage;
+		const kv = kvStream?.telemetry.firstAssistantUsage;
 		const kvWarn = kv !== undefined && kvStateOf(kv) === "cold" ? kvColdText(kv) : undefined;
-		if (kv !== undefined) {
+		if (kv !== undefined && kvStream !== undefined) {
 			try {
 				pi.appendEntry(SAM_AUDIT_KV_CUSTOM_TYPE, {
 					v: 1,
