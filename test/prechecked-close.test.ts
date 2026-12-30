@@ -38,6 +38,8 @@ test("auditCeilingOf: the effective setting resolved to a concrete rung", () => 
 	assert.equal(auditCeilingOf({ SAM_AUDIT_DEPTH: "none" }), "none");
 	assert.equal(auditCeilingOf({ SAM_AUDIT_DEPTH: "auto" }), "medium", "auto ⇒ calm default (medium)");
 	assert.equal(auditCeilingOf({ SAM_AUDIT_DEPTH: "auto", SAM_AUDIT_CALM_DEPTH: "light" }), "light");
+	assert.equal(auditCeilingOf({ SAM_AUDIT_DEPTH: "auto", SAM_AUDIT_BAND_DEPTH: "full" }), "full", "v0.0.64: auto ceiling is the higher of calm and band");
+	assert.equal(auditCeilingOf({ SAM_AUDIT_DEPTH: "auto", SAM_AUDIT_CALM_DEPTH: "full", SAM_AUDIT_BAND_DEPTH: "medium" }), "full", "calm above band ⇒ calm");
 	assert.equal(auditCeilingOf({ SAM_AUDIT_DEPTH: "light" }), "light");
 	assert.equal(auditCeilingOf({ SAM_AUDIT_DEPTH: "full" }), "full");
 	assert.equal(auditCeilingOf({}), "medium", "the default setting (auto + medium calm)");

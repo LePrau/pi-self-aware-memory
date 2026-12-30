@@ -219,6 +219,7 @@ import {
 	auditTimeoutMs,
 	auditTimeoutMsForDepth, // v0.0.14: per-depth hard budgets (medium/full dials)
 	calmAuditDepthOf, // v0.0.14: the calm-zone level (SAM_AUDIT_CALM_DEPTH)
+	bandAuditDepthOf, // v0.0.64: the band-zone level (SAM_AUDIT_BAND_DEPTH)
 	PREPARE_CHILD_DEFAULT_TIMEOUT_MS,
 	classifyReClose,
 	lastCloseRecord,
@@ -591,7 +592,7 @@ function auditDepthStatusLine(branch: readonly PlainEntry[], env: Record<string,
 	const envMode = auditDepthOf(env);
 	if (cmd !== undefined && cmd !== "auto") return `audit depth: ${cmd} (source: /sam depth command — overrides the env dial for this session)`;
 	if (envMode !== "auto") return `audit depth: ${envMode} (source: env SAM_AUDIT_DEPTH — the machine default)`;
-	return `audit depth: auto (zone-driven: light at/above the watch line W−2R, ${calmAuditDepthOf(env)} below — the routine close; set the below-band level with SAM_AUDIT_CALM_DEPTH) — switch with /sam depth light|medium|full|auto`;
+	return `audit depth: auto (zone-driven: ${bandAuditDepthOf(env)} at/above the watch line W−2R, ${calmAuditDepthOf(env)} below — the routine close; set the below-band level with SAM_AUDIT_CALM_DEPTH, the near-fold-line level with SAM_AUDIT_BAND_DEPTH) — switch with /sam depth light|medium|full|auto`;
 }
 
 /** 2026-10-06 (Paul, audit-ergonomics): the SINGLE depth derivation — used by

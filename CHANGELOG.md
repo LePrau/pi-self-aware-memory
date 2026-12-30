@@ -3,6 +3,10 @@
 Short, objective changelog — 1–3 bullets per release: what was done.
 Root causes, design decisions, and details: `git log` in this repo and the README.
 
+## v0.0.64 — 2026-12-30
+
+- feature: new `bandAuditDepth` setting (`SAM_AUDIT_BAND_DEPTH`) — the audit depth `auto` uses close to the compaction line (at/above the watch line W−2R), previously hard-coded to `light`. Default stays `light` (the band contract: one turn, no tool calls); set `medium` or `full` for models that can afford deeper audits near the fold line. Pairs with the existing `calmAuditDepth` (`full` below the band + `medium` in the band is now expressible). The `auto` upgrade ceiling is the higher of the calm and band levels
+
 ## v0.0.63 — 2026-12-29
 
 - feature: the `sam-fold-ack` now reports how much headroom a `fold_now` actually bought (WISHLIST #2): the freed token amount rides whenever the exact post-fold estimate is known, and — when the model window is known — the post-fold usage as a window percentage ("≈ 21,000 tokens (≈ 11% of the 200,000-token window)"), so the model learns where it stands after folding and folds more readily at high usage; degenerate windows never fabricate a percentage. User/native folds have no exact post-fold estimate, so they report the before-fold usage instead ("120,000 tokens folded (≈ 60% of the 200,000-token window)") and keep the retention-tail phrase

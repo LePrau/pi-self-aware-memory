@@ -27,6 +27,7 @@ import {
 	auditTimeoutMs,
 	auditTimeoutMsForDepth, // v0.0.14: per-depth hard budgets
 	calmAuditDepthOf, // v0.0.14: the calm-zone level (SAM_AUDIT_CALM_DEPTH)
+	bandAuditDepthOf, // v0.0.64: the band-zone level (SAM_AUDIT_BAND_DEPTH)
 	SAM_AUDIT_TIMEOUT_DEFAULT_MS,
 	SAM_AUDIT_TIMEOUT_MAX_MS,
 	classifyReClose,
@@ -269,10 +270,28 @@ test("autoAuditDepth: below the band the calm-zone level applies; the band rung 
 	assert.equal(autoAuditDepth({}, "calm"), "medium");
 	assert.equal(autoAuditDepth({ SAM_AUDIT_CALM_DEPTH: "full" }, "calm"), "full", "the setting raises the below-band rung");
 	assert.equal(autoAuditDepth({ SAM_AUDIT_CALM_DEPTH: "light" }, "calm"), "light", "v0.0.44: the setting lowers the below-band rung");
-	assert.equal(autoAuditDepth({}, "watch"), "light", "the band rung is unaffected by the setting");
-	assert.equal(autoAuditDepth({ SAM_AUDIT_CALM_DEPTH: "full" }, "action"), "light", "the band rung is unaffected (action included)");
+	assert.equal(autoAuditDepth({}, "watch"), "light", "the band rung is unaffected by the calm setting");
+	assert.equal(autoAuditDepth({ SAM_AUDIT_CALM_DEPTH: "full" }, "action"), "light", "the band rung is unaffected by the calm setting (action included)");
 	assert.equal(autoAuditDepth({ SAM_AUDIT_DEPTH: "full" }, "calm"), "full", "the depth dial wins outright");
 	assert.equal(autoAuditDepth({ SAM_AUDIT_DEPTH: "medium" }, "watch"), "medium", "the depth dial wins outright (even above the band)");
+});
+
+test("bandAuditDepthOf: the near-fold-line auto level as a SETTING (SAM_AUDIT_BAND_DEPTH — light default, garbage ⇒ light)", () => {
+	assert.equal(bandAuditDepthOf({}), "light", "unset ⇒ light (the band contract — unchanged behaviour)");
+	assert.equal(bandAuditDepthOf({ SAM_AUDIT_BAND_DEPTH: "light" }), "light");
+	assert.equal(bandAuditDepthOf({ SAM_AUDIT_BAND_DEPTH: "medium" }), "medium");
+	assert.equal(bandAuditDepthOf({ SAM_AUDIT_BAND_DEPTH: "full" }), "full");
+	assert.equal(bandAuditDepthOf({ SAM_AUDIT_BAND_DEPTH: "" }), "light", "blank ⇒ fail-safe light");
+	assert.equal(bandAuditDepthOf({ SAM_AUDIT_BAND_DEPTH: "bogus" }), "light", "garbage ⇒ fail-safe light");
+});
+
+test("autoAuditDepth (v0.0.64): the band level is settable — medium/full at the watch line and action, calm unchanged", () => {
+	assert.equal(autoAuditDepth({ SAM_AUDIT_BAND_DEPTH: "medium" }, "watch"), "medium");
+	assert.equal(autoAuditDepth({ SAM_AUDIT_BAND_DEPTH: "medium" }, "action"), "medium", "action included");
+	assert.equal(autoAuditDepth({ SAM_AUDIT_BAND_DEPTH: "full" }, "watch"), "full");
+	assert.equal(autoAuditDepth({ SAM_AUDIT_BAND_DEPTH: "medium" }, "calm"), "medium", "the band setting never reaches below the band");
+	assert.equal(autoAuditDepth({ SAM_AUDIT_BAND_DEPTH: "full", SAM_AUDIT_CALM_DEPTH: "full" }, "watch"), "full", "full calm + full band");
+	assert.equal(autoAuditDepth({ SAM_AUDIT_DEPTH: "light" }, "watch"), "light", "the depth dial still wins outright");
 });
 
 test("auditTimeoutMsForDepth: the per-depth dials (SAM_AUDIT_TIMEOUT_MEDIUM_MS / _FULL_MS) fall back to the SHARED dial (and its fail-safe); light keeps the shared budget", () => {

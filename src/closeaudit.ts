@@ -459,13 +459,20 @@ export function auditUpgradeAllowed(env: Record<string, string | undefined>): bo
 
 /** The depth CEILING the audit-depth setting allows: the EFFECTIVE setting
  *  (the in-session `/sam depth` override included — it IS a setting) resolved
- *  to a concrete rung — none ⇒ none; auto ⇒ the calm-zone level;
- *  light/medium/full ⇒ itself. An audit request above the ceiling is refused
- *  while SAM_AUDIT_ALLOW_UPGRADE is off. */
+ *  to a concrete rung — none ⇒ none; auto ⇒ the higher of the calm-zone
+ *  and band-zone levels (v0.0.64 — so a band setting above the calm level
+ *  is not refused as an "upgrade"; with the band defaulting to light the
+ *  ceiling is the calm level, as before); light/medium/full ⇒ itself. An
+ *  audit request above the ceiling is refused while
+ *  SAM_AUDIT_ALLOW_UPGRADE is off. */
 export function auditCeilingOf(env: Record<string, string | undefined>): "none" | "light" | "medium" | "full" {
 	const mode = auditDepthOf(env);
 	if (mode === "none") return "none";
-	if (mode === "auto") return calmAuditDepthOf(env);
+	if (mode === "auto") {
+		const calm = calmAuditDepthOf(env);
+		const band = bandAuditDepthOf(env);
+		return DEPTH_RANK[band] > DEPTH_RANK[calm] ? band : calm;
+	}
 	return mode;
 }
 
@@ -501,14 +508,33 @@ export function calmAuditDepthOf(env: Record<string, string | undefined>): "ligh
 }
 
 /**
+ * BAND-ZONE AUDIT LEVEL (v0.0.64, Paul: the near-fold-line rung as a
+ * SETTING): `SAM_AUDIT_BAND_DEPTH` — the rung the auto decision uses
+ * AT/ABOVE the band (zone watch / action, ≥ W−2R — close to the fold
+ * line). Exact-value convention: "light" (the default — the band
+ * contract, unchanged behaviour: one turn, zero tool calls, the child
+ * may use up to the R reserve), "medium", or "full"; anything else
+ * (unset / blank / garbage) ⇒ "light" (fail-safe). A stronger model
+ * may afford medium/full audits near the fold line; the default keeps
+ * the cheap rung for everyone else.
+ */
+export function bandAuditDepthOf(env: Record<string, string | undefined>): "light" | "medium" | "full" {
+	// settings.json dial (same precedence as auditDepthOf above).
+	const raw = samEffectiveRaw("SAM_AUDIT_BAND_DEPTH", env); // in-session > env > settings > default
+	if (raw === "light" || raw === "medium" || raw === "full") return raw;
+	return "light";
+}
+
+/**
  * D8 auto trigger (total, pure): at/above the band (zone "watch" or
  * "action" — ≥ W−2R, the same band the D7 nudge knows) the audit runs
- * LIGHT (one turn, zero tool calls — the Paul contract; the child may use
- * up to the R reserve ≈ the last 16k that pi's compaction line reserves,
- * because the child is disposable: compaction inside it is cancelable and
- * the child is used no further after the audit). Below the band: the
- * CALM-ZONE LEVEL (v0.0.14) — MEDIUM by default, FULL when
- * SAM_AUDIT_CALM_DEPTH=full, LIGHT when =light (v0.0.44).
+ * at the BAND-ZONE LEVEL (v0.0.64, SAM_AUDIT_BAND_DEPTH — LIGHT by
+ * default: one turn, zero tool calls — the Paul contract; the child may
+ * use up to the R reserve ≈ the last 16k that pi's compaction line
+ * reserves, because the child is disposable: compaction inside it is
+ * cancelable and the child is used no further after the audit). Below
+ * the band: the CALM-ZONE LEVEL (v0.0.14) — MEDIUM by default, FULL
+ * when SAM_AUDIT_CALM_DEPTH=full, LIGHT when =light (v0.0.44).
  * (MEDIUM AUDIT TIER 2026-10-17, Paul: "medium
  * is the new default for auto, aside light" — medium is the routine close;
  * FULL is no longer auto-reached, only via this setting, the dial, the
@@ -517,7 +543,7 @@ export function calmAuditDepthOf(env: Record<string, string | undefined>): "ligh
 export function autoAuditDepth(env: Record<string, string | undefined>, zone: string): AuditDepth {
 	const mode = auditDepthOf(env);
 	if (mode !== "auto") return mode;
-	return zone === "watch" || zone === "action" ? "light" : calmAuditDepthOf(env);
+	return zone === "watch" || zone === "action" ? bandAuditDepthOf(env) : calmAuditDepthOf(env);
 }
 
 /**
