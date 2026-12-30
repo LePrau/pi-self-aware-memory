@@ -196,7 +196,8 @@ export class SamSettingsMenu {
 	 * tests and on any surface without a terminal ⇒ no windowing */
 	private getRows?: () => number;
 	private title: string;
-	private cursor = 0;
+	private cancelLabel: string;
+	private cursor: number;
 	private closed = false;
 
 	constructor(
@@ -208,12 +209,26 @@ export class SamSettingsMenu {
 		/** The level title (pi's /login selector pattern — the current
 		 *  level is named, e.g. "SAM settings — audit"). */
 		title?: string,
+		/** The initial cursor (the remembered entry when returning from a
+		 *  submenu — the previous chosen entry). */
+		initialCursor?: number,
+		/** The cancel action's footer word: "back" in a submenu, "close"
+		 *  in the main menu (pi's selector footer shape). */
+		cancelLabel?: string,
 	) {
 		this.keybindings = keybindings;
 		this.rows = rows;
 		this.onDone = onDone;
 		this.getRows = getRows;
 		this.title = title ?? "SAM settings — self-aware-memory section of pi's settings.json";
+		this.cursor = Math.min(Math.max(initialCursor ?? 0, 0), Math.max(rows.length - 1, 0));
+		this.cancelLabel = cancelLabel ?? "close";
+	}
+
+	/** The cursor at close time — the handler remembers it per view, so
+	 *  returning from a submenu lands on the previous chosen entry. */
+	getCursor(): number {
+		return this.cursor;
 	}
 
 	render(width: number): string[] {
@@ -227,11 +242,11 @@ export class SamSettingsMenu {
 			"",
 		];
 		// v0.0.49+: window the dial list to the terminal when it does not
-		// fit — the frame is the 7 fixed lines around the rows (split line +
-		// header + blank + blank + description + blank + hint), and the
+		// fit — the frame is the 8 fixed lines around the rows (split line +
+		// header + blank + blank + description + blank + hint + border), and the
 		// window centres on the cursor (the report's list-level calculation),
 		// so the highlighted row is always visible.
-		const vis = this.getRows !== undefined ? Math.max(this.getRows() - 7, 1) : this.rows.length;
+		const vis = this.getRows !== undefined ? Math.max(this.getRows() - 8, 1) : this.rows.length;
 		const start =
 			this.rows.length <= vis
 				? 0
@@ -246,21 +261,26 @@ export class SamSettingsMenu {
 			if (!r.top && r.kind !== "group" && r.group !== undefined && r.group !== prev?.group) {
 				lines.push(`  ${r.group}`);
 			}
+			// pi's selector marker: `→ ` on the selected row, two spaces on
+			// the rest (the /login ExtensionSelectorComponent shape).
 			const pad = " ".repeat(r.indent ?? 4);
 			if (r.kind === "group") {
-				lines.push(`${pad}${i === this.cursor ? ">" : " "}${r.label} ›`);
+				lines.push(`${pad}${i === this.cursor ? "→ " : "  "}${r.label} ›`);
 			} else {
-				lines.push(`${pad}${i === this.cursor ? ">" : " "}${r.label}: ${r.valueText}  [${r.sourceText}]`);
+				lines.push(`${pad}${i === this.cursor ? "→ " : "  "}${r.label}: ${r.valueText}  [${r.sourceText}]`);
 			}
 		}
 		lines.push("");
 		lines.push(`  — ${this.rows[this.cursor].description}`);
 		lines.push("");
+		// pi's selector footer shape: key first, then the action.
 		lines.push(
-			`  ${formatKeyHint(this.keybindings, SAM_UI_KEYS.confirm)} to edit · ` +
-				`${formatKeyHint(this.keybindings, SAM_UI_KEYS.save)} to save to settings · ` +
-				`${formatKeyHint(this.keybindings, SAM_UI_KEYS.cancel)} to close`,
+			`  ↑↓ navigate  ${formatKeyHint(this.keybindings, SAM_UI_KEYS.confirm)} edit  ` +
+				`${formatKeyHint(this.keybindings, SAM_UI_KEYS.save)} save to settings  ` +
+				`${formatKeyHint(this.keybindings, SAM_UI_KEYS.cancel)} ${this.cancelLabel}`,
 		);
+		lines.push("");
+		lines.push("─".repeat(Math.max(width, 1)));
 		return lines;
 	}
 

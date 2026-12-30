@@ -7261,13 +7261,18 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 	// goes back to the main menu).
 	let view: { level: "main" } | { level: "group"; group: string } = { level: "main" };
 	const currentRows = () => (view.level === "main" ? samSettingsMainRows(ctx) : samSettingsGroupRows(ctx, view.group));
+	// Cursor memory per view: returning from a submenu (or reopening after
+	// an edit) lands on the previous chosen entry, not the first row.
+	const remembered = new Map<string, number>();
+	const viewKey = () => (view.level === "main" ? "main" : view.group);
 	for (;;) {
 		// v0.0.49+: the same bottom-anchored full-width overlay hosting as
 		// `/sam report` — the wheel reaches the menu (handleMouse); the
 		// dial list windows to the terminal height on small terminals.
+		let currentMenu: SamSettingsMenu | undefined;
 		const result = await ctx.ui.custom<SamSettingsMenuResult>(
-			(tui, _theme, keybindings, done) =>
-				new SamSettingsMenu(
+			(tui, _theme, keybindings, done) => {
+				currentMenu = new SamSettingsMenu(
 					keybindings,
 					currentRows(),
 					done,
@@ -7279,9 +7284,15 @@ async function samSettingsCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext
 					},
 					// the level title (pi's /login selector pattern)
 					view.level === "group" ? `SAM settings — ${view.group}` : undefined,
-				),
+					// the remembered cursor, so a return lands on the previous entry
+					remembered.get(viewKey()),
+					view.level === "group" ? "back" : "close",
+				);
+				return currentMenu;
+			},
 			{ overlay: true, overlayOptions: { width: "100%", anchor: "bottom-left" } },
 		);
+		if (currentMenu) remembered.set(viewKey(), currentMenu.getCursor());
 		if (result.kind === "cancel") {
 			if (view.level === "group") {
 				view = { level: "main" };

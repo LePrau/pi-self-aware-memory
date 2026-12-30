@@ -89,10 +89,10 @@ test("the settings menu: the mouse wheel moves the cursor (CLAMPED) and returns 
 	const menu = new SamSettingsMenu(pressKeys([]), menuRows(3), () => undefined);
 	assert.deepStrictEqual(menu.handleMouse({ type: "wheel", wheelDelta: 10 }), { handled: true }, "the wheel is consumed (no chat fallthrough)");
 	let lines = menu.render(100);
-	assert.ok(lines.some((l) => l.startsWith("    >dial 2:")), "clamped to the last row");
+	assert.ok(lines.some((l) => l.startsWith("    → dial 2:")), "clamped to the last row");
 	menu.handleMouse({ type: "wheel", wheelDelta: -10 });
 	lines = menu.render(100);
-	assert.ok(lines.some((l) => l.startsWith("    >dial 0:")), "clamped back to the first row");
+	assert.ok(lines.some((l) => l.startsWith("    → dial 0:")), "clamped back to the first row");
 	assert.deepStrictEqual(menu.handleMouse({ type: "click" }), undefined, "non-wheel passes through (pi selection etc.)");
 	assert.deepStrictEqual(menu.handleMouse({ type: "wheel", wheelDelta: 0 }), undefined, "a zero delta is a no-op");
 });
@@ -110,18 +110,19 @@ test("the enum selector: the mouse wheel moves the cursor (CLAMPED) and returns 
 });
 
 test("the settings menu: the dial list windows to the terminal height, centred on the cursor (v0.0.49)", () => {
-	const menu = new SamSettingsMenu(pressKeys(["tui.select.down"]), menuRows(8), () => undefined, () => 12); // vis = 12 − 7 = 5
+	const menu = new SamSettingsMenu(pressKeys(["tui.select.down"]), menuRows(8), () => undefined, () => 13); // vis = 13 − 8 = 5
 	let lines = menu.render(100);
-	assert.ok(lines.some((l) => l.startsWith("    >dial 0:")), "cursor at the top: the first row is visible");
+	assert.ok(lines.some((l) => l.startsWith("    → dial 0:")), "cursor at the top: the first row is visible");
 	assert.ok(!lines.some((l) => l.includes("dial 7: ")), "the list is windowed (the last row is hidden)");
 	for (let i = 0; i < 7; i++) menu.handleInput("x"); // the permissive fake: down ×7 → the last row
 	lines = menu.render(100);
-	assert.ok(lines.some((l) => l.startsWith("    >dial 7: ")), "the highlighted row stays visible");
-	assert.ok(lines.some((l) => l.startsWith("     dial 3: ")), "the window pins at the end (clamped start)");
-	assert.ok(!lines.some((l) => l.startsWith("     dial 0: ")), "row 0 has scrolled out of the window");
+	assert.ok(lines.some((l) => l.startsWith("    → dial 7: ")), "the highlighted row stays visible");
+	assert.ok(lines.some((l) => l.startsWith("      dial 3: ")), "the window pins at the end (clamped start)");
+	assert.ok(!lines.some((l) => l.startsWith("      dial 0: ")), "row 0 has scrolled out of the window");
 	assert.ok(lines.some((l) => l.includes("— note 7")), "the description follows the cursor");
 	assert.ok(lines[1].includes("SAM settings"), "the header stays");
-	assert.ok(lines.at(-1)!.includes("to edit"), "the hint stays");
+	assert.ok(lines.some((l) => l.includes("↑↓ navigate")), "the hint stays");
+	assert.strictEqual(lines.at(-1), "─".repeat(100), "the bottom border closes the menu (pi selector shape)");
 });
 
 test("the settings TUI: the report-style split line rides at the very top of both components (v0.0.49)", () => {
@@ -179,9 +180,9 @@ test("the settings menu: indented rows render one level deeper (submenu depth)",
 	];
 	const menu = new SamSettingsMenu(pressKeys([]), rows, () => undefined);
 	const lines = menu.render(100);
-	assert.ok(lines.some((l) => l.startsWith("    >context status line:")), "the top dial stays at the base indent");
-	assert.ok(lines.some((l) => l.startsWith("       audit ›")), "a group row indents one level deeper (pad + cursor column)");
-	assert.ok(lines.some((l) => l.startsWith("       audit depth:")), "a submenu dial indents one level deeper");
+	assert.ok(lines.some((l) => l.startsWith("    → context status line:")), "the top dial stays at the base indent");
+	assert.ok(lines.some((l) => l.startsWith("        audit ›")), "a group row indents one level deeper (pad + cursor column)");
+	assert.ok(lines.some((l) => l.startsWith("        audit depth:")), "a submenu dial indents one level deeper");
 });
 
 test("the settings menu: a level title names the current submenu (pi's /login selector pattern)", () => {
