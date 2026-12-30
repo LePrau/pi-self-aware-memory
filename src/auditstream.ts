@@ -61,6 +61,16 @@ export function kvColdText(kv: AuditKvStamp): string {
  *  the AUDIT_DIAGNOSTIC_CAP_CHARS convention). */
 export const AUDIT_KV_THINKING_CAP_CHARS = 4096;
 
+/** The child's current visible phase — the live ticker's input. `tool` is
+ *  the last tool call's name (from `toolcall_start`/`toolcall_end`); the
+ *  phase advances thinking → tool → text as the response unfolds. */
+export interface AuditActivity {
+	phase: "thinking" | "text" | "tool";
+	toolName?: string;
+	/** `toolcall_end` count at the moment of this activity */
+	toolCalls: number;
+}
+
 export interface AuditStreamTelemetry {
 	/** the first assistant `message_end`'s usage — the KV state */
 	firstAssistantUsage?: AuditKvStamp;
@@ -74,6 +84,9 @@ export interface AuditStreamTelemetry {
 	eventsSeen: number;
 	/** non-JSON / unparseable lines (a healthy json stream has none) */
 	nonJsonLines: number;
+	/** the child's last visible phase (live ticker — undefined until the
+	 *  first block event) */
+	activity?: AuditActivity;
 }
 
 export interface AuditStreamCallbacks {
@@ -83,6 +96,9 @@ export interface AuditStreamCallbacks {
 	onToolCall?: () => void;
 	/** fires on each `agent_end` */
 	onAgentEnd?: () => void;
+	/** fires only when the visible phase (or the tool name / tool-call
+	 *  count) changes — the live ticker's input (deltas do not refire) */
+	onActivity?: (activity: AuditActivity) => void;
 }
 
 const num = (v: unknown): number | undefined =>
@@ -117,6 +133,19 @@ export function createAuditStream(callbacks: AuditStreamCallbacks = {}): {
 		agentRuns: 0,
 		eventsSeen: 0,
 		nonJsonLines: 0,
+	};
+	/** Record the child's visible phase; fire `onActivity` only on a real
+	 *  transition (phase, tool name, or tool-call count) — deltas and
+	 *  repeated starts stay silent so the ticker does not spam. */
+	const setActivity = (next: AuditActivity): void => {
+		const prev = telemetry.activity;
+		if (prev !== undefined && prev.phase === next.phase && prev.toolName === next.toolName && prev.toolCalls === next.toolCalls) return;
+		telemetry.activity = next;
+		try {
+			callbacks.onActivity?.(next);
+		} catch {
+			/* fail-open */
+		}
 	};
 	const handleLine = (raw: string): void => {
 		const line = raw.trim();
@@ -165,13 +194,27 @@ export function createAuditStream(callbacks: AuditStreamCallbacks = {}): {
 					? e
 					: undefined;
 		if (nested === undefined) return;
+		if (nested.type === "thinking_start") {
+			setActivity({ phase: "thinking", toolCalls: telemetry.toolCalls });
+			return;
+		}
 		if (nested.type === "thinking_end" && telemetry.firstThinking === undefined) {
 			const content = typeof nested.content === "string" ? nested.content : "";
 			telemetry.firstThinking = content.slice(0, AUDIT_KV_THINKING_CAP_CHARS);
 			return;
 		}
+		if (nested.type === "text_start") {
+			setActivity({ phase: "text", toolCalls: telemetry.toolCalls });
+			return;
+		}
+		if (nested.type === "toolcall_start") {
+			setActivity({ phase: "tool", toolName: str(nested.toolName), toolCalls: telemetry.toolCalls });
+			return;
+		}
 		if (nested.type === "toolcall_end") {
 			telemetry.toolCalls += 1;
+			const toolCall = (nested.toolCall ?? {}) as Record<string, unknown>;
+			setActivity({ phase: "tool", toolName: str(toolCall.name), toolCalls: telemetry.toolCalls });
 			try {
 				callbacks.onToolCall?.();
 			} catch {

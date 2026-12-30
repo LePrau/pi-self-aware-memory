@@ -154,3 +154,13 @@ test("auditProgressLine: the override hint and the child tool-call count", () =>
 	assert.equal(auditProgressLine({ depth: "medium", depthSource: "zone" }, "a", 1), "auditing the summary… (medium audit · stub: 1 lines · 1 chars) · child: 1 tool call");
 	assert.equal(auditProgressLine({ depth: "medium", depthSource: "zone" }, "a", 3), "auditing the summary… (medium audit · stub: 1 lines · 1 chars) · child: 3 tool calls");
 });
+
+test("auditProgressLine: the live ticker's activity phases", () => {
+	const d = { depth: "medium", depthSource: "zone" } as const;
+	const base = "auditing the summary… (medium audit · stub: 1 lines · 1 chars)";
+	assert.equal(auditProgressLine(d, "a", 0, { phase: "thinking", toolCalls: 0 }), `${base} · child: thinking…`);
+	assert.equal(auditProgressLine(d, "a", 1, { phase: "tool", toolName: "bash", toolCalls: 1 }), `${base} · child: tool bash (1 call)`);
+	assert.equal(auditProgressLine(d, "a", 2, { phase: "tool", toolName: "read", toolCalls: 2 }), `${base} · child: tool read (2 calls)`);
+	assert.equal(auditProgressLine(d, "a", 2, { phase: "tool", toolCalls: 2 }), `${base} · child: tool ? (2 calls)`);
+	assert.equal(auditProgressLine(d, "a", 2, { phase: "text", toolCalls: 2 }), `${base} · child: writing verdict…`);
+});

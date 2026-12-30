@@ -230,6 +230,7 @@ import {
 	stubLineCount,
 	stubCharCount,
 	auditProgressLine, // 2026-10-27: the live in-flight audit line (depth + stub size + child tool-call count)
+	type AuditProgressActivity, // json-stream--audit: the live ticker's phase shape (thinking/tool/text)
 	closeAuditDecision,
 	auditDepthOf,
 	missingAuditReplyClass,
@@ -264,6 +265,7 @@ import {
 import { createAuditStream, // json-stream--audit: the audit child's LIVE `--mode json` event stream
 	kvStateOf,
 	kvColdText, // json-stream--audit: the cold KV stamp text for the close result line
+	type AuditActivity, // json-stream--audit: the live ticker's phase from the stream
 } from "../../src/auditstream.ts";
 import { modelTurnOpen } from "../../src/turn-gate.ts"; // 2026-11-06: the settled-model gate
 import {
@@ -5136,7 +5138,24 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 		// same file the timeout diagnostic reads). Fail-open: a poll must
 		// never break the close.
 		let progressTimer: ReturnType<typeof setInterval> | undefined;
-		let progressLast = -1;
+		let lastActivity: AuditProgressActivity | undefined;
+		let lastRendered: string | undefined;
+		// One renderer for every live source (the fork-file poll + the
+		// stream's tool-call/activity callbacks): emits only when the line
+		// changes, so the ticker never spams and a stale poll tick can never
+		// regress a fresher stream render with a count-only line.
+		const renderProgress = (childToolCalls?: number): void => {
+			if (onProgress === undefined) return;
+			try {
+				const line = auditProgressLine(decision, unit.stub, childToolCalls, lastActivity);
+				if (line !== lastRendered) {
+					lastRendered = line;
+					onProgress(line);
+				}
+			} catch {
+				/* fail-open (a progress render must never break the close) */
+			}
+		};
 		if (onProgress !== undefined) {
 			progressTimer = setInterval(() => {
 				try {
@@ -5147,11 +5166,7 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 					// it never counts. Fallback 1 (header only) when an old
 					// handoff omits the field (pre-fix count — belt + braces).
 					const forkStart = typeof handoff.forkEntryCount === "number" && handoff.forkEntryCount >= 1 ? handoff.forkEntryCount : 1;
-					const n = countChildToolCalls(readRawSessionFile(handoff.forkFile), forkStart);
-					if (n !== progressLast) {
-						progressLast = n;
-						onProgress(auditProgressLine(decision, unit.stub, n));
-					}
+					renderProgress(countChildToolCalls(readRawSessionFile(handoff.forkFile), forkStart));
 				} catch {
 					// fail-open (a poll must never break the close)
 				}
@@ -5176,20 +5191,18 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 					/* fail-open */
 				}
 			},
+			onActivity: (activity: AuditActivity) => {
+				// json-stream--audit: the live ticker — the child's visible
+				// phase (thinking / tool / writing verdict) rides the in-flight
+				// line, fed from the LIVE stream (transition-only, deduped).
+				lastActivity = activity;
+				renderProgress(kvStream.telemetry.toolCalls);
+			},
 			onToolCall: () => {
 				// 2026-10-27 wishlist: the live in-flight line carries the child's
 				// tool-call count — now fed from the LIVE stream (the fork-file
 				// poll above stays as the fallback for anything the stream misses).
-				if (onProgress === undefined) return;
-				try {
-					const n = kvStream.telemetry.toolCalls;
-					if (n !== progressLast) {
-						progressLast = n;
-						onProgress(auditProgressLine(decision, unit.stub, n));
-					}
-				} catch {
-					/* fail-open */
-				}
+				renderProgress(kvStream.telemetry.toolCalls);
 			},
 		});
 		try {

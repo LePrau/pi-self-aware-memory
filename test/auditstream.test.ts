@@ -125,3 +125,28 @@ test("a throwing callback never breaks the stream (fail-open)", () => {
 	assert.equal(stream.telemetry.firstAssistantUsage?.input, 10);
 	assert.equal(stream.telemetry.toolCalls, 1);
 });
+
+test("live ticker: activity fires only on phase/tool transitions (deltas stay silent)", () => {
+	const seen: string[] = [];
+	const stream = createAuditStream({
+		onActivity: (a) => seen.push(`${a.phase}:${a.toolName ?? "-"}:${a.toolCalls}`),
+	});
+	const upd = (ev: Record<string, unknown>) =>
+		stream.handleLine(JSON.stringify({ type: "message_update", assistantMessageEvent: ev }));
+	upd({ type: "thinking_start" });
+	upd({ type: "thinking_delta", delta: "more" });
+	upd({ type: "thinking_delta", delta: "more" });
+	upd({ type: "thinking_end", content: "done" });
+	upd({ type: "toolcall_start", toolName: "bash" });
+	upd({ type: "toolcall_end", toolCall: { name: "bash" } });
+	upd({ type: "text_start" });
+	assert.deepEqual(seen, ["thinking:-:0", "tool:bash:0", "tool:bash:1", "text:-:1"]);
+	assert.deepEqual(stream.telemetry.activity, { phase: "text", toolCalls: 1 });
+});
+
+test("live ticker: toolcall_end without a start still ticks with the toolCall name", () => {
+	const seen: string[] = [];
+	const stream = createAuditStream({ onActivity: (a) => seen.push(`${a.phase}:${a.toolName ?? "-"}:${a.toolCalls}`) });
+	stream.handleLine(JSON.stringify({ type: "toolcall_end", toolCall: { name: "read" } }));
+	assert.deepEqual(seen, ["tool:read:1"]);
+});

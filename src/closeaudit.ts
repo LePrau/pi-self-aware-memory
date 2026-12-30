@@ -835,12 +835,28 @@ export function stubCharCount(stub: string | null | undefined): number {
 /** Callers must not emit this line for depth "none" (no model audit runs —
  *  the line would be a lie); the type is widened so a CloseAuditDecision
  *  stays passable without a cast. */
+/** The live ticker's phase (the audit child's current visible activity,
+ *  from the `--mode json` stream — auditstream's AuditActivity shape, kept
+ *  structural so this pure module never imports the stream). */
+export interface AuditProgressActivity {
+	phase: "thinking" | "text" | "tool";
+	toolName?: string;
+	toolCalls: number;
+}
+
 export function auditProgressLine(
 	decision: { depth: "light" | "medium" | "full" | "none"; depthSource: string },
 	stub: string,
 	childToolCalls?: number,
+	activity?: AuditProgressActivity,
 ): string {
 	const base = `auditing the summary… (${decision.depth} audit${decision.depthSource === "tool-override" ? ", depth override" : ""} · stub: ${stubLineCount(stub)} lines · ${stubCharCount(stub)} chars)`;
+	if (activity !== undefined) {
+		if (activity.phase === "thinking") return `${base} · child: thinking…`;
+		if (activity.phase === "text") return `${base} · child: writing verdict…`;
+		const n = activity.toolCalls;
+		return `${base} · child: tool ${activity.toolName ?? "?"} (${n} call${n === 1 ? "" : "s"})`;
+	}
 	if (childToolCalls === undefined) return base;
 	return `${base} · child: ${childToolCalls} tool call${childToolCalls === 1 ? "" : "s"}`;
 }
