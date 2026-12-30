@@ -130,3 +130,20 @@ test("the settings TUI: the report-style split line rides at the very top of bot
 	assert.strictEqual(menu.render(40)[0], "─".repeat(40), "menu: the full-width split line is line 1");
 	assert.strictEqual(sel.render(40)[0], "─".repeat(40), "selector: the full-width split line is line 1");
 });
+
+test("the settings menu: group headers render on group change; a top row renders headerless first", () => {
+	const rows = [
+		{ key: "statusLine", label: "context status line", valueText: "on", sourceText: "default", description: "the live context bar", top: true },
+		{ key: "auditDepth", label: "audit depth", valueText: "auto", sourceText: "default", description: "how thoroughly", group: "Audit" },
+		{ key: "allowUpgrade", label: "audit upgrades", valueText: "on", sourceText: "default", description: "allow upgrades", group: "Audit" },
+		{ key: "auditStream", label: "audit stream", valueText: "json", sourceText: "default", description: "report channel", group: "Audit runtime" },
+	];
+	const menu = new SamSettingsMenu(pressKeys(["tui.select.down"]), rows, () => undefined);
+	const lines = menu.render(100);
+	const idx = (needle: string) => lines.findIndex((l) => l.includes(needle));
+	assert.ok(idx("context status line") < idx("  Audit"), "the top row renders before the first group header");
+	assert.ok(idx("  Audit") < idx("audit depth"), "the header precedes its first row");
+	assert.ok(idx("audit depth") < idx("audit upgrades"), "same-group rows render without a repeated header");
+	assert.ok(idx("  Audit runtime") < idx("audit stream"), "the second group gets its own header");
+	assert.ok(!lines.some((l) => l === "  main"), "no header for the top row's group");
+});

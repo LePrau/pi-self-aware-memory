@@ -6622,9 +6622,12 @@ async function samReportTui(ctx: ExtensionCommandContext, ledger: SamLedger): Pr
  * session `/sam depth` ledger entry — what the decision sites actually use.
  */
 function samSettingsRows(ctx: ExtensionCommandContext): SamSettingsMenuRow[] {
-	return SAM_DIALS.map((def) => {
+	// Top dials (the status line) first, then the rest in registry order —
+	// the menu renders a group header when the group changes.
+	const ordered = [...SAM_DIALS].sort((a, b) => Number(b.top ?? false) - Number(a.top ?? false));
+	return ordered.map((def) => {
 		const st = def.key === "auditDepth" ? effectiveAuditDepth(ctx) : dialStatus(def.key, process.env);
-		return { key: def.key, label: def.menuLabel, valueText: formatDialValue(def, st.value), sourceText: st.source, description: def.description };
+		return { key: def.key, label: def.menuLabel, valueText: formatDialValue(def, st.value), sourceText: st.source, description: def.description, group: def.group, top: def.top };
 	});
 }
 

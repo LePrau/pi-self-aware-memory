@@ -299,3 +299,10 @@ test("every dial carries a short, plain description (v0.0.22 — the menu's per-
 		assert.ok(!d.description.endsWith("."), `${d.key}: a phrase, not a sentence (no trailing period)`);
 	}
 });
+
+test("every dial carries a group; exactly one top dial (the status line, first in the menu)", () => {
+	for (const d of SAM_DIALS) assert.ok(d.group.length >= 3, `${d.key}: the group is set`);
+	const tops = SAM_DIALS.filter((d) => d.top);
+	assert.equal(tops.length, 1, "one top dial");
+	assert.equal(tops[0].key, "statusLine");
+});

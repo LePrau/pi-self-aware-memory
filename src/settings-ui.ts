@@ -160,6 +160,10 @@ export interface SamSettingsMenuRow {
 	sourceText: string;
 	/** The one-line plain-language note (v0.0.22) — shown for the highlighted row. */
 	description: string;
+	/** The group header this row renders under (presentation only). */
+	group?: string;
+	/** Renders first, above all group headers, with no header of its own. */
+	top?: boolean;
 }
 
 export type SamSettingsMenuResult =
@@ -220,9 +224,16 @@ export class SamSettingsMenu {
 			this.rows.length <= vis
 				? 0
 				: Math.min(Math.max(this.cursor - Math.floor(vis / 2), 0), this.rows.length - vis);
+		// Group headers: a header line when the row's group differs from the
+		// previous row's (top rows render headerless). The window counts
+		// rows (headers render additionally — at most one per group).
 		const end = Math.min(this.rows.length, start + vis);
 		for (let i = start; i < end; i++) {
 			const r = this.rows[i];
+			const prev = i > 0 ? this.rows[i - 1] : undefined;
+			if (!r.top && r.group !== undefined && r.group !== prev?.group) {
+				lines.push(`  ${r.group}`);
+			}
 			lines.push(`    ${i === this.cursor ? ">" : " "}${r.label}: ${r.valueText}  [${r.sourceText}]`);
 		}
 		lines.push("");
