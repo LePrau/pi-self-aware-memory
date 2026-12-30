@@ -5203,13 +5203,13 @@ function orphanRetiredIds(branch: readonly PlainEntry[]): Set<string> {
 				// phase (thinking / tool / writing verdict) rides the in-flight
 				// line, fed from the LIVE stream (transition-only, deduped).
 				lastActivity = activity;
-				renderProgress(kvStream.telemetry.toolCalls);
+				if (kvStream) renderProgress(kvStream.telemetry.toolCalls);
 			},
 			onToolCall: () => {
 				// 2026-10-27 wishlist: the live in-flight line carries the child's
 				// tool-call count — now fed from the LIVE stream (the fork-file
 				// poll above stays as the fallback for anything the stream misses).
-				renderProgress(kvStream.telemetry.toolCalls);
+				if (kvStream) renderProgress(kvStream.telemetry.toolCalls);
 			},
 		}) : undefined;
 		try {
